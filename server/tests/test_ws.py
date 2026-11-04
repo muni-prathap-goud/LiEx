@@ -1,0 +1,140 @@
+"""Tests for WS /listen/{session_id}.
+
+We send a test recording in 0.5 s frames of raw 16-bit PCM,
+the same format the browser and iPhone send.
+"""
+
+import asyncio
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from app import api, db, live
+from app.config import settings
+from app.main import app
+from app.stt import SAMPLE_RATE, load_audio_file
+
+AUDIO = Path(__file__).parent / "audio" / "three_sentences.wav"
+FRAME = SAMPLE_RATE // 2  # 0.5 s
+
+
+@pytest.fixture
+def client(conn):
+    app.dependency_overrides[api.get_db_url] = lambda: settings.test_database_url
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def pcm_frames(path: Path) -> list[bytes]:
+    """Read a file and cut it into 0.5 s frames of 16-bit PCM bytes."""
+    audio = load_audio_file(path)
+    pcm = (np.clip(audio, -1, 1) * 32767).astype("<i2")
+    return [pcm[i : i + FRAME].tobytes() for i in range(0, pcm.size, FRAME)]
+
+
+def receive_until_closed(ws) -> list[dict]:
+    frames = []
+    try:
+        while True:
+            frames.append(ws.receive_json())
+    except WebSocketDisconnect:
+        return frames
+
+
+def plain(text: str) -> str:
+    return text.lower().rstrip(".?!")
+
+
+def test_stream_audio_and_get_lines(client, conn):
+    session_id = db.create_session(conn)
+
+    with client.websocket_connect(f"/listen/{session_id}") as ws:
+        for frame in pcm_frames(AUDIO):
+            ws.send_bytes(frame)
+        ws.send_json({"type": "stop"})
+        frames = receive_until_closed(ws)
+
+    assert [f["type"] for f in frames] == ["line", "line", "line"]
+    assert [plain(f["text"]) for f in frames] == [
+        "hi john",
+        "the deadline is friday",
+        "can you send the report",
+    ]
+    # Each line is saved, with the same id and text
+    for f in frames:
+        saved = db.get_line(conn, f["id"])
+        assert saved["text"] == f["text"]
+        assert saved["session_id"] == session_id
+        assert saved["start_sec"] == f["start"]
+
+
+def test_line_times_continue_from_session_start(client, conn):
+    session_id = db.create_session(conn)
+    # Pretend the session started 60 s ago (for example, before a reconnect).
+    conn.execute(
+        "UPDATE sessions SET started_at = now() - interval '60 seconds' WHERE id = %s",
+        (session_id,),
+    )
+
+    with client.websocket_connect(f"/listen/{session_id}") as ws:
+        for frame in pcm_frames(AUDIO):
+            ws.send_bytes(frame)
+        ws.send_json({"type": "stop"})
+        frames = receive_until_closed(ws)
+
+    assert 59.0 < frames[0]["start"] < 62.0
+
+
+def test_unknown_session(client):
+    with client.websocket_connect("/listen/999") as ws:
+        frames = receive_until_closed(ws)
+    assert frames == [{"type": "error", "message": "Session 999 not found."}]
+
+
+def test_bad_frames_get_error_but_stream_goes_on(client, conn):
+    session_id = db.create_session(conn)
+
+    with client.websocket_connect(f"/listen/{session_id}") as ws:
+        ws.send_bytes(b"\x01\x02\x03")  # odd number of bytes
+        assert ws.receive_json()["type"] == "error"
+        ws.send_text("hello")
+        assert ws.receive_json()["type"] == "error"
+
+        for frame in pcm_frames(AUDIO):
+            ws.send_bytes(frame)
+        ws.send_json({"type": "stop"})
+        frames = receive_until_closed(ws)
+
+    assert [f["type"] for f in frames] == ["line", "line", "line"]
+
+
+class DroppingSocket:
+    """A fake connection: sends the audio frames, then drops (no stop)."""
+
+    def __init__(self, frames: list[bytes]) -> None:
+        self.messages = [{"type": "websocket.receive", "bytes": f} for f in frames]
+        self.messages.append({"type": "websocket.disconnect", "code": 1006})
+        self.sent: list[dict] = []
+
+    async def receive(self) -> dict:
+        return self.messages.pop(0)
+
+    async def send_json(self, data: dict) -> None:
+        self.sent.append(data)
+
+
+def test_lines_are_saved_when_connection_drops(conn):
+    # The test client cancels the server when it closes, so it cannot test this.
+    # We call the loop directly with a fake connection instead.
+    session_id = db.create_session(conn)
+    socket = DroppingSocket(pcm_frames(AUDIO))
+
+    asyncio.run(api._listen_loop(socket, conn, session_id, live.AudioCutter()))
+
+    count = conn.execute(
+        "SELECT count(*) AS n FROM lines WHERE session_id = %s", (session_id,)
+    ).fetchone()["n"]
+    assert count == 3

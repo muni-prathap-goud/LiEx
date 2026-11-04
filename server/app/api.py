@@ -1,19 +1,31 @@
-"""REST endpoints for Phase 1: /transcribe, /explain, /health.
+"""REST and WebSocket endpoints.
 
 We never log transcript text or explanations.
 """
 
+import asyncio
+import json
 import shutil
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated
 
+import numpy as np
 import psycopg
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from pydantic import BaseModel, ConfigDict, model_validator
 
-from app import db, llm, stt
+from app import db, live, llm, stt
 from app.config import settings
 
 router = APIRouter()
@@ -209,3 +221,137 @@ def health(response: Response, url: DbUrl) -> dict[str, str]:
     if not all_ok:
         response.status_code = 503
     return {"status": "ok" if all_ok else "error", **checks}
+
+
+# ---------- WS /listen/{session_id} ----------
+
+# Bad frames we refuse. 16-bit audio has 2 bytes per sample.
+MAX_FRAME_SEC = 5
+MAX_FRAME_BYTES = MAX_FRAME_SEC * stt.SAMPLE_RATE * 2
+
+
+def pcm_to_samples(data: bytes) -> np.ndarray:
+    """16-bit little-endian PCM bytes -> float32 samples between -1 and 1."""
+    return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+
+
+def frame_problem(data: bytes) -> str | None:
+    """Return a message if this audio frame is not usable, else None."""
+    if not data:
+        return "Empty audio frame."
+    if len(data) % 2 != 0:
+        return "Bad audio frame. Send 16 kHz, mono, 16-bit PCM."
+    if len(data) > MAX_FRAME_BYTES:
+        return f"Audio frame is too long. Send at most {MAX_FRAME_SEC} s per frame."
+    return None
+
+
+def save_chunks(
+    conn: psycopg.Connection, session_id: int, chunks: list[live.Chunk]
+) -> list[dict]:
+    """Run Whisper on the chunks and save each sentence as a line.
+
+    This is slow (Whisper), so we run it in a separate thread.
+    """
+    frames = []
+    for chunk in chunks:
+        for s in live.chunk_to_sentences(chunk):
+            line_id = db.add_line(conn, session_id, s.start, s.end, s.text)
+            frames.append(
+                {
+                    "type": "line",
+                    "id": line_id,
+                    "start": s.start,
+                    "end": s.end,
+                    "text": s.text,
+                }
+            )
+    return frames
+
+
+async def send_frames(ws: WebSocket, frames: list[dict]) -> None:
+    for frame in frames:
+        await ws.send_json(frame)
+
+
+async def send_error(ws: WebSocket, message: str) -> None:
+    await ws.send_json({"type": "error", "message": message})
+
+
+@router.websocket("/listen/{session_id}")
+async def listen(ws: WebSocket, session_id: int, url: DbUrl) -> None:
+    """Live audio in, sentence lines out.
+
+    In:  binary frames of 16 kHz mono 16-bit PCM (about 0.5 s each),
+         and the text frame {"type": "stop"} to end.
+    Out: {"type": "line", ...} and {"type": "error", ...} only.
+    """
+    await ws.accept()
+    try:
+        conn = db.connect(url)
+    except psycopg.OperationalError:
+        await send_error(ws, DB_DOWN_MESSAGE)
+        await ws.close(code=1011)
+        return
+
+    try:
+        session = db.get_session(conn, session_id)
+        if session is None:
+            await send_error(ws, f"Session {session_id} not found.")
+            await ws.close(code=4404)
+            return
+
+        # Times continue from the session start, also after a reconnect.
+        cutter = live.AudioCutter(start_sec=session["elapsed_sec"])
+        await _listen_loop(ws, conn, session_id, cutter)
+    finally:
+        conn.close()
+
+
+async def _listen_loop(
+    ws: WebSocket, conn: psycopg.Connection, session_id: int, cutter: live.AudioCutter
+) -> None:
+    try:
+        while True:
+            message = await ws.receive()
+
+            if message["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect()
+
+            if message.get("bytes") is not None:
+                data = message["bytes"]
+                problem = frame_problem(data)
+                if problem:
+                    await send_error(ws, problem)
+                    continue
+                chunks = cutter.add(pcm_to_samples(data))
+                if chunks:
+                    frames = await asyncio.to_thread(
+                        save_chunks, conn, session_id, chunks
+                    )
+                    await send_frames(ws, frames)
+                continue
+
+            if _is_stop(message.get("text")):
+                frames = await asyncio.to_thread(
+                    save_chunks, conn, session_id, cutter.flush()
+                )
+                await send_frames(ws, frames)
+                await ws.close(code=1000)
+                return
+
+            await send_error(
+                ws, 'Unknown message. Send audio bytes or {"type": "stop"}.'
+            )
+
+    except WebSocketDisconnect:
+        # The connection dropped. Save what is left in the buffer.
+        # We cannot send it now. The client can load it later.
+        await asyncio.to_thread(save_chunks, conn, session_id, cutter.flush())
+
+
+def _is_stop(text: str | None) -> bool:
+    try:
+        return json.loads(text or "").get("type") == "stop"
+    except (json.JSONDecodeError, AttributeError):
+        return False

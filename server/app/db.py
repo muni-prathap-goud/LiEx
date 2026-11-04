@@ -81,6 +81,18 @@ def create_session(conn: psycopg.Connection, title: str | None = None) -> int:
     return row["id"]
 
 
+def get_session(conn: psycopg.Connection, session_id: int) -> Row | None:
+    """Return the session, plus elapsed_sec: seconds since it started."""
+    return conn.execute(
+        """
+        SELECT id, title, started_at, ended_at,
+               extract(epoch FROM now() - started_at)::float AS elapsed_sec
+        FROM sessions WHERE id = %s
+        """,
+        (session_id,),
+    ).fetchone()
+
+
 # ---------- Lines ----------
 
 
