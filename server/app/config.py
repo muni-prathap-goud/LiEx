@@ -57,7 +57,9 @@ def load_settings() -> Settings:
     settings = Settings(
         host=_get_str("HOST", "127.0.0.1"),
         port=_get_int("PORT", 8765),
-        database_url=_get_str("DATABASE_URL", "postgresql://listen@127.0.0.1:5432/listen"),
+        database_url=_get_str(
+            "DATABASE_URL", "postgresql://listen@127.0.0.1:5432/listen"
+        ),
         test_database_url=_get_str(
             "TEST_DATABASE_URL", "postgresql://listen@127.0.0.1:5432/listen_test"
         ),
