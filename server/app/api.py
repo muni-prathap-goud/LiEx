@@ -23,6 +23,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from app import db, live, llm, stt
@@ -181,6 +182,55 @@ def explain(body: ExplainIn, conn: Conn) -> ExplainOut:
     return ExplainOut(explanation=answer, line_id=body.line_id, cached=False)
 
 
+NDJSON = "application/x-ndjson"
+
+
+def _ndjson(data: dict) -> str:
+    return json.dumps(data) + "\n"
+
+
+@router.post("/explain/stream")
+def explain_stream(body: ExplainIn, conn: Conn, url: DbUrl) -> StreamingResponse:
+    """Same as /explain, but the answer comes in pieces while Ollama writes it.
+
+    The reply has one JSON object per line ("NDJSON"):
+      {"type": "text", "text": "a piece"}          (many of these)
+      {"type": "done", "line_id": 5, "cached": false}
+      {"type": "error", "message": "..."}          (if Ollama fails on the way)
+    """
+    line_id = body.line_id
+    if line_id is None:
+        text, context = body.text or "", []
+    else:
+        line = db.get_line(conn, line_id)
+        if line is None:
+            raise HTTPException(404, f"Line {line_id} not found.")
+        saved = db.get_explanation(conn, line_id)
+        if saved is not None:
+            done = {"type": "done", "line_id": line_id, "cached": True}
+            pieces = [_ndjson({"type": "text", "text": saved}), _ndjson(done)]
+            return StreamingResponse(iter(pieces), media_type=NDJSON)
+        before = db.get_lines_before(conn, line_id, settings.explain_context_lines)
+        text, context = line["text"], [row["text"] for row in before]
+
+    def pieces() -> Iterator[str]:
+        answer = ""
+        try:
+            for piece in llm.explain_stream(text, context):
+                answer += piece
+                yield _ndjson({"type": "text", "text": piece})
+        except llm.LLMError as error:
+            yield _ndjson({"type": "error", "message": str(error)})
+            return
+        if line_id is not None:
+            # The request's own connection is closed by now, so we open a new one.
+            with db.connect(url) as save_conn:
+                db.save_explanation(save_conn, line_id, answer.strip())
+        yield _ndjson({"type": "done", "line_id": line_id, "cached": False})
+
+    return StreamingResponse(pieces(), media_type=NDJSON)
+
+
 # ---------- /health ----------
 
 
@@ -304,9 +354,46 @@ async def listen(ws: WebSocket, session_id: int, url: DbUrl) -> None:
             start_sec=session["elapsed_sec"],
             context=" ".join(row["text"] for row in recent),
         )
-        await _listen_loop(ws, conn, session_id, transcriber)
+        # Load the language model now and keep it loaded while we listen,
+        # so Explain does not wait for the model to load.
+        warm = asyncio.create_task(_keep_model_warm())
+        try:
+            await _listen_loop(ws, conn, session_id, transcriber)
+        finally:
+            warm.cancel()
     finally:
         conn.close()
+
+
+def keep_alive_seconds(value: str) -> float | None:
+    """'5m' -> 300, '30s' -> 30, '1h' -> 3600, '90' -> 90. None if not clear."""
+    units = {"s": 1, "m": 60, "h": 3600}
+    value = value.strip().lower()
+    try:
+        if value and value[-1] in units:
+            return float(value[:-1]) * units[value[-1]]
+        return float(value)
+    except ValueError:
+        return None
+
+
+def keep_warm_every_sec() -> float:
+    """Ping Ollama a bit more often than OLLAMA_KEEP_ALIVE, so the model never unloads."""
+    seconds = keep_alive_seconds(settings.ollama_keep_alive)
+    if seconds is None or seconds <= 0:
+        return 240.0
+    return max(20.0, seconds * 0.8)
+
+
+async def _keep_model_warm() -> None:
+    """While a live session is open, ask Ollama to keep the model loaded.
+
+    After Stop, the pings end. Ollama then unloads the model after
+    OLLAMA_KEEP_ALIVE, the same as before.
+    """
+    while True:
+        await asyncio.to_thread(llm.warm_up)
+        await asyncio.sleep(keep_warm_every_sec())
 
 
 async def _listen_loop(

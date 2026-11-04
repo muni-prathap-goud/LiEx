@@ -5,6 +5,7 @@ the same format the browser and iPhone send.
 """
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app import api, db, live
+from app import api, db, live, llm
 from app.config import settings
 from app.main import app
 from app.stt import SAMPLE_RATE, load_audio_file
@@ -22,7 +23,15 @@ FRAME = SAMPLE_RATE // 2  # 0.5 s
 
 
 @pytest.fixture
-def client(conn):
+def warm_ups(monkeypatch):
+    """Count model warm-ups, instead of loading the real model in tests."""
+    calls = []
+    monkeypatch.setattr(llm, "warm_up", lambda client=None: calls.append(1))
+    return calls
+
+
+@pytest.fixture
+def client(conn, warm_ups):
     app.dependency_overrides[api.get_db_url] = lambda: settings.test_database_url
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -138,3 +147,29 @@ def test_lines_are_saved_when_connection_drops(conn):
         "SELECT count(*) AS n FROM lines WHERE session_id = %s", (session_id,)
     ).fetchone()["n"]
     assert count == 3
+
+
+# ---------- Keep the language model warm while listening ----------
+
+
+def test_model_is_warmed_up_when_listening_starts(client, conn, warm_ups):
+    session_id = db.create_session(conn)
+    with client.websocket_connect(f"/listen/{session_id}") as ws:
+        ws.send_json({"type": "stop"})
+        receive_until_closed(ws)
+    assert len(warm_ups) >= 1
+
+
+@pytest.mark.parametrize(
+    ("value", "seconds"),
+    [("5m", 300), ("30s", 30), ("1h", 3600), ("90", 90), ("-1", -1), ("soon", None)],
+)
+def test_keep_alive_seconds(value, seconds):
+    assert api.keep_alive_seconds(value) == seconds
+
+
+def test_keep_warm_pings_before_the_model_unloads(monkeypatch):
+    monkeypatch.setattr(api, "settings", replace(settings, ollama_keep_alive="5m"))
+    assert api.keep_warm_every_sec() == 240  # 4 min, before the 5 min run out
+    monkeypatch.setattr(api, "settings", replace(settings, ollama_keep_alive="-1"))
+    assert api.keep_warm_every_sec() == 240  # "-1" = forever in Ollama; ping anyway

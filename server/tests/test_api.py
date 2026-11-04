@@ -4,6 +4,7 @@ They use the listen_test database and a fake Ollama.
 Whisper is real (on the short test recording).
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -184,3 +185,75 @@ def test_test_page_is_served(client):
     worker = client.get("/test/pcm-worker.js")
     assert worker.status_code == 200
     assert "registerProcessor" in worker.text
+
+
+# ---------- /explain/stream ----------
+
+
+def read_ndjson(response) -> list[dict]:
+    return [json.loads(line) for line in response.text.splitlines() if line.strip()]
+
+
+@pytest.fixture
+def fake_stream(monkeypatch):
+    calls = []
+
+    def fake(text, context_lines, client=None):
+        calls.append((text, context_lines))
+        yield "**Meaning:**"
+        yield " about it."
+
+    monkeypatch.setattr(llm, "explain_stream", fake)
+    return calls
+
+
+def test_explain_stream_line_saves_and_caches(client, conn, fake_stream):
+    session_id = db.create_session(conn)
+    ids = [db.add_line(conn, session_id, i, i + 1, f"Line {i}.") for i in range(5)]
+
+    first = client.post("/explain/stream", json={"line_id": ids[4]})
+    assert first.status_code == 200
+    assert first.headers["content-type"].startswith("application/x-ndjson")
+    assert read_ndjson(first) == [
+        {"type": "text", "text": "**Meaning:**"},
+        {"type": "text", "text": " about it."},
+        {"type": "done", "line_id": ids[4], "cached": False},
+    ]
+    assert fake_stream == [("Line 4.", ["Line 1.", "Line 2.", "Line 3."])]
+    assert db.get_explanation(conn, ids[4]) == "**Meaning:** about it."
+
+    second = client.post("/explain/stream", json={"line_id": ids[4]})
+    assert read_ndjson(second) == [
+        {"type": "text", "text": "**Meaning:** about it."},
+        {"type": "done", "line_id": ids[4], "cached": True},
+    ]
+    assert len(fake_stream) == 1  # Ollama was not asked again
+
+
+def test_explain_stream_text_is_not_saved(client, conn, fake_stream):
+    response = client.post("/explain/stream", json={"text": "Let's touch base."})
+    assert read_ndjson(response)[-1] == {
+        "type": "done",
+        "line_id": None,
+        "cached": False,
+    }
+    assert conn.execute("SELECT count(*) AS n FROM explanations").fetchone()["n"] == 0
+
+
+def test_explain_stream_missing_line(client, fake_stream):
+    assert client.post("/explain/stream", json={"line_id": 999}).status_code == 404
+
+
+def test_explain_stream_error_on_the_way(client, conn, monkeypatch):
+    def broken(text, context_lines, client=None):
+        yield "**Meaning:**"
+        raise llm.LLMError("Ollama took too long to answer (over 120 s).")
+
+    monkeypatch.setattr(llm, "explain_stream", broken)
+    session_id = db.create_session(conn)
+    line_id = db.add_line(conn, session_id, 0, 1, "Hi.")
+
+    response = client.post("/explain/stream", json={"line_id": line_id})
+
+    assert read_ndjson(response)[-1]["type"] == "error"
+    assert db.get_explanation(conn, line_id) is None  # half answers are not saved

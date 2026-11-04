@@ -121,3 +121,86 @@ def test_real_ollama_explains_idiom():
         "Let's circle back on this next week.", ["The budget is not ready."]
     )
     assert "Meaning" in answer
+
+
+# ---------- Streaming and warm-up ----------
+
+
+def ndjson(*objects) -> bytes:
+    return b"".join(json.dumps(o).encode() + b"\n" for o in objects)
+
+
+def test_explain_stream_gives_pieces():
+    sent = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.update(json.loads(request.content))
+        body = ndjson(
+            {"response": "**Meaning:**", "done": False},
+            {"response": " Talk later.", "done": False},
+            {"response": "", "done": True},
+        )
+        return httpx.Response(200, content=body)
+
+    pieces = list(
+        llm.explain_stream("Let's circle back.", [], client=fake_client(handler))
+    )
+
+    assert pieces == ["**Meaning:**", " Talk later."]
+    assert sent["stream"] is True
+    assert "Let's circle back." in sent["prompt"]
+
+
+def test_explain_stream_ollama_not_running():
+    def handler(request):
+        raise httpx.ConnectError("refused")
+
+    with pytest.raises(llm.LLMError, match="Ollama is not running"):
+        list(llm.explain_stream("Hi.", [], client=fake_client(handler)))
+
+
+def test_explain_stream_model_not_pulled():
+    def handler(request):
+        return httpx.Response(404, content=b'{"error": "model not found"}')
+
+    with pytest.raises(llm.LLMError, match="ollama pull"):
+        list(llm.explain_stream("Hi.", [], client=fake_client(handler)))
+
+
+def test_explain_stream_empty_answer():
+    def handler(request):
+        return httpx.Response(200, content=ndjson({"response": "", "done": True}))
+
+    with pytest.raises(llm.LLMError, match="empty"):
+        list(llm.explain_stream("Hi.", [], client=fake_client(handler)))
+
+
+def test_warm_up_loads_model_without_a_prompt():
+    sent = {}
+
+    def handler(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(200, json={"done": True})
+
+    llm.warm_up(client=fake_client(handler))
+
+    assert sent == {
+        "model": settings.ollama_model,
+        "keep_alive": settings.ollama_keep_alive,
+    }
+
+
+def test_warm_up_ignores_errors():
+    def handler(request):
+        raise httpx.ConnectError("refused")
+
+    llm.warm_up(client=fake_client(handler))  # no error
+
+
+@pytest.mark.skipif(
+    not _ollama_ready(), reason="Ollama is not running or model not pulled"
+)
+def test_real_ollama_streams():
+    pieces = list(llm.explain_stream("Let's touch base on Friday.", []))
+    assert len(pieces) > 3
+    assert "Meaning" in "".join(pieces)

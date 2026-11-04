@@ -153,6 +153,7 @@ CREATE TABLE words (
 | `GET` | `/sessions` | List sessions (newest first) |
 | `GET` | `/sessions/{id}` | Session with lines, summary, words |
 | `POST` | `/explain` | Body `{line_id}` or `{text}` → simple explanation (saved if `line_id`, returned from cache if already exists) |
+| `POST` | `/explain/stream` | Same body as `/explain`. The answer comes in pieces while Ollama writes it (NDJSON: `{"type":"text","text":"…"}` many times, then `{"type":"done","line_id":…,"cached":…}`, or `{"type":"error","message":"…"}`). First words in under 1 s. Only full answers are saved. |
 | `POST` | `/explain_more` | Body `{line_id}`. Re-runs explain with 15 lines of context instead of 3. Overwrites the cached explanation. |
 | `POST` | `/lines/{id}/star` | Body `{starred: 0|1}`. Star or un-star a line. |
 | `POST` | `/lines/{id}/speaker` | Body `{speaker: "John"}`. Tag who said a line. |
@@ -357,6 +358,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 11 | Database | Plain local PostgreSQL 17 from Homebrew. Not SQLite. Not Supabase (cloud or local). | I want to learn Postgres. Better search, and `pgvector` later. Local only, so privacy stays the same. Homebrew, not Docker: fewer moving parts and less RAM. Supabase cloud breaks the privacy rule. Local Supabase needs 2–4 GB RAM and we would not use its extra features. |
 | 12 | Explanation format | Keep Ollama's Markdown (`**bold**` labels). Do not strip it. The iPhone app and the browser page show it as bold. | Bold labels (Meaning, Tricky words, Example) are easier to read in a meeting. SwiftUI shows Markdown with one line of code. |
 | 13 | Live line quality | Hold short/cut-off lines and re-run Whisper on the joined audio. Give Whisper context + a word list. Drop made-up noise text. | First real test (2026-11-03) showed sentences cut into pieces, made-up text on noise ("Thanks for watching!"), and wrong names ("Pria" for Priya). |
+| 14 | Explain speed | Stream the answer (`/explain/stream`). Load the model when a live session opens, and ping Ollama while listening so it stays loaded. After Stop, the normal `OLLAMA_KEEP_ALIVE` (5 min) applies. | Measured on the M4: the model writes ~21 word-pieces/s, so a full answer takes 4–6 s, plus ~4 s to load a cold model. With streaming + warm-up, the first words show in 0.1–0.7 s. |
 
 ## Non-negotiables (please re-read before every change)
 

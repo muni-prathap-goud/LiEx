@@ -3,6 +3,9 @@
 We never print the sentence or the answer, to keep meetings private.
 """
 
+import json
+from collections.abc import Iterator
+
 import httpx
 
 from app.config import settings
@@ -65,6 +68,66 @@ def explain(
 ) -> str:
     """Explain one sentence in simple English."""
     return generate(build_explain_prompt(text, context_lines), client)
+
+
+def generate_stream(prompt: str, client: httpx.Client | None = None) -> Iterator[str]:
+    """Send one prompt to Ollama. Give back the answer in small pieces, as it is written.
+
+    The first piece comes in under 1 s when the model is loaded,
+    so the user can start reading early.
+    """
+    client = client or _make_client()
+    body = {
+        "model": settings.ollama_model,
+        "prompt": prompt,
+        "stream": True,
+        "keep_alive": settings.ollama_keep_alive,
+        "options": {"temperature": TEMPERATURE},
+    }
+    got_text = False
+    try:
+        with client.stream("POST", "/api/generate", json=body) as response:
+            if response.status_code == 404:
+                raise LLMError(_not_pulled_message())
+            if response.status_code != 200:
+                raise LLMError(f"Ollama gave an error (status {response.status_code}).")
+            # Ollama sends one JSON object per line: {"response": "piece", "done": false}
+            for line in response.iter_lines():
+                if not line.strip():
+                    continue
+                piece = json.loads(line).get("response", "")
+                if piece:
+                    got_text = True
+                    yield piece
+    except httpx.ConnectError as error:
+        raise LLMError(_not_running_message()) from error
+    except httpx.TimeoutException as error:
+        seconds = int(settings.ollama_timeout_sec)
+        raise LLMError(f"Ollama took too long to answer (over {seconds} s).") from error
+    if not got_text:
+        raise LLMError("Ollama gave an empty answer.")
+
+
+def explain_stream(
+    text: str, context_lines: list[str], client: httpx.Client | None = None
+) -> Iterator[str]:
+    """Explain one sentence in simple English, in pieces as they are written."""
+    return generate_stream(build_explain_prompt(text, context_lines), client)
+
+
+def warm_up(client: httpx.Client | None = None) -> None:
+    """Load the model into memory now, so the next Explain is fast.
+
+    A request with no prompt only loads the model. It does not write anything.
+    It also restarts Ollama's keep-alive timer (OLLAMA_KEEP_ALIVE).
+    Errors are ignored: this is only to save time.
+    """
+    client = client or _make_client()
+    body = {"model": settings.ollama_model, "keep_alive": settings.ollama_keep_alive}
+    try:
+        client.post("/api/generate", json=body)
+    except httpx.HTTPError:
+        pass
 
 
 def check_ollama(client: httpx.Client | None = None) -> None:

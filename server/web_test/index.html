@@ -256,22 +256,49 @@ function selectLine(li) {
   li.append(button);
 }
 
+// Explain a line. The answer comes in pieces (one JSON object per line),
+// and we show each piece as soon as it comes, so you can start reading early.
 async function explainLine(li, button) {
   button.disabled = true;
   button.textContent = "Thinking…";
+  let box = null;
+  let answer = "";
   try {
-    const res = await fetch("/explain", {
+    const res = await fetch("/explain/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ line_id: Number(li.dataset.id) }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Explain failed.");
-    const box = document.createElement("div");
-    box.className = "explain";
-    box.innerHTML = renderMarkdown(data.explanation);
-    button.replaceWith(box);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.detail || "Explain failed.");
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let rest = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rest += decoder.decode(value, { stream: true });
+      const parts = rest.split("\n");
+      rest = parts.pop(); // the last part may not be complete yet
+      for (const part of parts) {
+        if (!part.trim()) continue;
+        const msg = JSON.parse(part);
+        if (msg.type === "error") throw new Error(msg.message);
+        if (msg.type === "text") {
+          if (!box) {
+            box = document.createElement("div");
+            box.className = "explain";
+            button.replaceWith(box);
+          }
+          answer += msg.text;
+          box.innerHTML = renderMarkdown(answer);
+        }
+      }
+    }
   } catch (err) {
+    if (box) box.replaceWith(button);
     button.disabled = false;
     button.textContent = "Explain";
     setStatus(err.message || String(err), true);
