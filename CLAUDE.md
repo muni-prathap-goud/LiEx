@@ -72,7 +72,7 @@ listen-and-explain/
 │  │  ├─ prompts.py       all prompt text in one place
 │  │  ├─ db.py            Postgres schema and queries (the only file with SQL)
 │  │  ├─ api.py           REST + WebSocket endpoints
-│  │  ├─ sentence.py      regex sentence splitter with abbreviation list
+│  │  ├─ sentence.py      timed words → sentences, with abbreviation list
 │  │  └─ mcp_server.py    MCP server
 │  ├─ tests/
 │  │  ├─ audio/           short test recordings
@@ -174,8 +174,8 @@ CREATE TABLE words (
 3. When VAD finds silence after talking (or after 10 seconds of continuous speech), take that chunk.
 4. Include a **0.5-second look-back** from before the chunk start, so Whisper has edge context. Drop the look-back part from the final text.
 5. Send the chunk to Whisper with word-level timestamps turned on.
-6. **Split the transcribed text into sentences** using `sentence.py` (regex on `. ? !` with an abbreviation list: `Mr.`, `Mrs.`, `U.S.A.`, `3.5`, etc.).
-7. For each sentence, compute `start_sec` and `end_sec` from the word timestamps.
+6. **Group the timed words into sentences** using `sentence.py`. Walk through the words one by one. A word ending in `. ? !` closes the sentence, unless it is a short form (`Mr.`, `Mrs.`, `U.S.A.`, `p.m.`, etc.). `3.5` is safe because the dot is inside the word. Drop the look-back words before grouping.
+7. Each sentence gets `start_sec` from its first word and `end_sec` from its last word. No text matching is needed.
 8. Save each sentence as its own `lines` row.
 9. Send each line to the client as a `line` frame.
 10. On WebSocket drop: server flushes the buffer and ends the chunk cleanly. Client reconnects.
@@ -241,7 +241,7 @@ Finish each phase, test it, and wait for me before starting the next.
 
 - Project setup, config, `.env.example`, Postgres tables with the new columns and the search column.
 - `stt.py`: transcribe a `.wav` file → chunks → sentences (with word timestamps).
-- `sentence.py`: regex sentence splitter with abbreviations.
+- `sentence.py`: group timed words into sentences, with an abbreviation list.
 - `llm.py`: call Ollama to explain one line.
 - `POST /transcribe`, `POST /explain`, `GET /health`.
 - **Done when:** I upload a test recording, get sentence-level lines back, explain one, and see everything saved in Postgres. pytest passes.
@@ -336,7 +336,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 3 | Search | Postgres full-text search: a generated `tsvector` column + GIN index on `lines`. (Was: SQLite FTS5 + 3 triggers. Replaced by #11.) | Postgres keeps the search column up to date by itself. No triggers to forget. |
 | 4 | Explanations | One per line, cached. `UNIQUE(line_id)`. | Same line = same meaning. Fast. Cheap. |
 | 5 | Explain context | 3 lines before. Config knob. "Explain more" button uses 15. | Pronouns and topic usually sit in the last 3 lines. User controls when to go deeper. |
-| 6 | Sentence lines | Split chunks into sentences using regex + word timestamps. | Short tappable lines. One thought per line. Better UX in meetings. |
+| 6 | Sentence lines | Walk through Whisper's timed words. Close a sentence on `. ? !` (not after short forms like `Mr.`). Times come from the first and last word. | Short tappable lines. One thought per line. Better UX in meetings. Walking the words (not splitting text, then matching times back) cannot get the times wrong. |
 | 7 | Browser mic in Phase 2 | Raw PCM via AudioWorklet. | Same format as iPhone. One server input path. Phase 2 tests the real Phase 3 server code. |
 | 8 | Long summaries | Chunked. ~1500 words per chunk. Combine step. | 8B model has "lost in the middle" problem. Chunking fixes it. |
 | 9 | iOS background | Audio mode + `.playAndRecord` + auto-reconnect + resume. | iOS kills background apps. These are the minimum settings to keep listening when locked. |
