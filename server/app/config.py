@@ -33,17 +33,12 @@ def _get_bool(name: str, default: bool) -> bool:
     return value in ("1", "true", "yes", "on")
 
 
-def _get_path(name: str, default: str) -> Path:
-    """Read a path. A relative path starts from the project folder."""
-    path = Path(os.getenv(name, default))
-    return path if path.is_absolute() else ROOT_DIR / path
-
-
 @dataclass(frozen=True)
 class Settings:
     host: str
     port: int
-    db_path: Path
+    database_url: str
+    test_database_url: str
     whisper_model: str
     whisper_device: str
     whisper_compute_type: str
@@ -62,7 +57,10 @@ def load_settings() -> Settings:
     settings = Settings(
         host=_get_str("HOST", "127.0.0.1"),
         port=_get_int("PORT", 8765),
-        db_path=_get_path("DB_PATH", "data/listen.db"),
+        database_url=_get_str("DATABASE_URL", "postgresql://listen@127.0.0.1:5432/listen"),
+        test_database_url=_get_str(
+            "TEST_DATABASE_URL", "postgresql://listen@127.0.0.1:5432/listen_test"
+        ),
         whisper_model=_get_str("WHISPER_MODEL", "small.en"),
         whisper_device=_get_str("WHISPER_DEVICE", "cpu"),
         whisper_compute_type=_get_str("WHISPER_COMPUTE_TYPE", "int8"),
@@ -78,6 +76,8 @@ def load_settings() -> Settings:
     )
     if settings.host == "0.0.0.0":
         raise ValueError("HOST must not be 0.0.0.0. Use 127.0.0.1.")
+    if settings.database_url == settings.test_database_url:
+        raise ValueError("TEST_DATABASE_URL must be different from DATABASE_URL.")
     return settings
 
 

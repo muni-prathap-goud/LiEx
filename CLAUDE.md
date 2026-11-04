@@ -8,7 +8,7 @@ I am the only user. I am a non-native English speaker. **Main use case: team mee
 
 - **Local only.** Speech-to-text and the language model run on the Mac Mini. Never call OpenAI, Anthropic, Google or any other hosted AI API from this project.
 - **No public internet exposure.** The phone reaches the Mac only through Tailscale (Serve, never Funnel). Bind servers to localhost or the Tailscale interface, not 0.0.0.0.
-- **Recordings are private.** Store data only in the local SQLite file. Do not log transcript text to the console in production mode.
+- **Recordings are private.** Store data only in the local Postgres database on this Mac. Never use a cloud database (no Supabase cloud, no hosted Postgres). Do not log transcript text to the console in production mode.
 - **Consent.** The app must show a clear "Recording" state while listening. Never record in the background without me starting it.
 - **Keep it simple.** Prefer fewer dependencies and plain code. Ask before adding a new framework.
 - **I build it, you help.** Work in small steps. Explain what each change does before writing large amounts of code. After each phase, stop and let me test.
@@ -36,7 +36,7 @@ Mac Mini
    └─ server/ (Python 3.11+, FastAPI)
         ├─ stt.py        faster-whisper  → speech to text
         ├─ llm.py        Ollama client   → explain, summarize, extract words
-        ├─ db.py         SQLite          → sessions, lines, explanations, words
+        ├─ db.py         PostgreSQL      → sessions, lines, explanations, words
         ├─ api.py        REST + WebSocket endpoints
         └─ mcp_server.py MCP server exposing the tools below
 ```
@@ -49,13 +49,13 @@ Mac Mini
 | Server | Python 3.11+, FastAPI, uvicorn | |
 | Speech to text | faster-whisper, default `small.en` | VAD filter on. Word-level timestamps on. whisper.cpp is the fallback if speed is a problem. |
 | Language model | Ollama with `llama3.1:8b` (default) | Model name comes from `.env`, not hard-coded. |
-| Database | SQLite (standard `sqlite3` or SQLModel) | One file: `data/listen.db` |
+| Database | PostgreSQL 17 (Homebrew), driver `psycopg` 3 | Runs on the Mac, listens on `127.0.0.1` only. Databases: `listen` (real) and `listen_test` (tests). |
 | MCP | Official MCP Python SDK (`mcp`), streamable HTTP transport | |
 | iPhone app | SwiftUI, AVAudioEngine → raw 16 kHz PCM, URLSessionWebSocketTask | iOS 17+ |
 | Web test page | Browser mic via AudioWorklet → raw 16 kHz PCM (same shape as iOS) | Phase 2 only |
 | Network | Tailscale Serve | HTTPS on the tailnet only |
 | Run on boot | launchd plist | Mac Mini set to never sleep; FileVault on |
-| Tests | pytest | Use short recorded `.wav` files in `tests/audio/` |
+| Tests | pytest | Use short recorded `.wav` files in `tests/audio/`. DB tests use `listen_test`, never `listen`. |
 
 ## Folder layout
 
@@ -70,7 +70,7 @@ listen-and-explain/
 │  │  ├─ stt.py           Whisper, VAD, chunk → sentences
 │  │  ├─ llm.py           Ollama client
 │  │  ├─ prompts.py       all prompt text in one place
-│  │  ├─ db.py            SQLite schema and queries
+│  │  ├─ db.py            Postgres schema and queries (the only file with SQL)
 │  │  ├─ api.py           REST + WebSocket endpoints
 │  │  ├─ sentence.py      regex sentence splitter with abbreviation list
 │  │  └─ mcp_server.py    MCP server
@@ -89,64 +89,59 @@ listen-and-explain/
 
 ## Database
 
+PostgreSQL 17, running on this Mac only (`127.0.0.1`).
+
 ```sql
 CREATE TABLE sessions (
-  id          INTEGER PRIMARY KEY,
+  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   title       TEXT,
-  started_at  TEXT NOT NULL,   -- ISO 8601, local time
-  ended_at    TEXT,
+  started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ended_at    TIMESTAMPTZ,
   summary     TEXT,
   memory      TEXT             -- empty in v1. v2 will use this for rolling summary.
 );
 
 CREATE TABLE lines (
-  id          INTEGER PRIMARY KEY,
-  session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  start_sec   REAL NOT NULL,   -- offset from session start
-  end_sec     REAL NOT NULL,
+  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  session_id  BIGINT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  start_sec   DOUBLE PRECISION NOT NULL,   -- offset from session start
+  end_sec     DOUBLE PRECISION NOT NULL,
   text        TEXT NOT NULL,
-  speaker     TEXT,            -- NULL in v1 unless user tags by hand
-  starred     INTEGER NOT NULL DEFAULT 0  -- 0 or 1
+  speaker     TEXT,                        -- NULL in v1 unless user tags by hand
+  starred     BOOLEAN NOT NULL DEFAULT false,
+  -- Search data. Postgres fills and updates this by itself. No triggers needed.
+  search      TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
 );
 
+CREATE INDEX lines_session_idx ON lines (session_id, start_sec);
+CREATE INDEX lines_search_idx  ON lines USING GIN (search);
+
 CREATE TABLE explanations (
-  id          INTEGER PRIMARY KEY,
-  line_id     INTEGER NOT NULL UNIQUE REFERENCES lines(id) ON DELETE CASCADE,
+  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  line_id     BIGINT NOT NULL UNIQUE REFERENCES lines(id) ON DELETE CASCADE,
   explanation TEXT NOT NULL,
-  created_at  TEXT NOT NULL
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE words (
-  id          INTEGER PRIMARY KEY,
-  session_id  INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+  id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  session_id  BIGINT REFERENCES sessions(id) ON DELETE SET NULL,
   phrase      TEXT NOT NULL,
   meaning     TEXT NOT NULL,
   example     TEXT,
-  created_at  TEXT NOT NULL
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
-CREATE VIRTUAL TABLE lines_fts USING fts5(text, content='lines', content_rowid='id');
-
--- Keep the search table in sync with the lines table
-CREATE TRIGGER lines_ai AFTER INSERT ON lines BEGIN
-  INSERT INTO lines_fts(rowid, text) VALUES (new.id, new.text);
-END;
-
-CREATE TRIGGER lines_ad AFTER DELETE ON lines BEGIN
-  INSERT INTO lines_fts(lines_fts, rowid, text) VALUES('delete', old.id, old.text);
-END;
-
-CREATE TRIGGER lines_au AFTER UPDATE ON lines BEGIN
-  INSERT INTO lines_fts(lines_fts, rowid, text) VALUES('delete', old.id, old.text);
-  INSERT INTO lines_fts(rowid, text) VALUES (new.id, new.text);
-END;
 ```
 
 **Notes:**
 - `explanations.line_id` is `UNIQUE`. One explanation per line, cached. If the user wants a different explanation later, we overwrite (or add a "style" column in v2).
 - `memory` column on `sessions` is empty in v1. v2 will use it to store a rolling LLM summary updated every ~20 lines.
 - `speaker` column is NULL in v1 unless the user hand-tags a line. Auto speaker detection is a v2 feature.
-- `starred` is 0 by default. The user taps a star in the app. The end-of-session summary explicitly includes starred lines.
+- `starred` is `false` by default. The user taps a star in the app. The end-of-session summary explicitly includes starred lines.
+- Times are stored as `TIMESTAMPTZ` (with time zone). The app shows them in local time.
+- Search uses Postgres full-text search: `search @@ websearch_to_tsquery('english', :query)`. It understands word forms ("meeting" finds "meetings").
+- All SQL lives in `db.py`. No other file talks to the database.
+- v2 option: add the `pgvector` extension for search by meaning (embeddings made locally by Ollama).
 
 ## API
 
@@ -233,7 +228,7 @@ Return JSON only: `[{"phrase": "...", "meaning": "...", "example": "..."}]` for 
 | `explain_text` | `text`, optional `context` | Simple explanation |
 | `summarize_session` | `session_id` | Summary (creates and saves it if missing, chunked for long sessions) |
 | `get_transcript` | `session_id` | All lines with times, speakers, star flag |
-| `search_sessions` | `query`, optional `limit` | Matching lines with session title and time (FTS5) |
+| `search_sessions` | `query`, optional `limit` | Matching lines with session title and time (Postgres full-text search) |
 | `list_words` | optional `since` (date), `limit` | Saved words and phrases |
 
 Tools are read-only except `summarize_session`, which writes the summary. No delete tool for now.
@@ -244,12 +239,12 @@ Finish each phase, test it, and wait for me before starting the next.
 
 ### Phase 1: basics on the Mac (no live audio yet)
 
-- Project setup, config, `.env.example`, SQLite tables with the new columns and FTS5 triggers.
+- Project setup, config, `.env.example`, Postgres tables with the new columns and the search column.
 - `stt.py`: transcribe a `.wav` file → chunks → sentences (with word timestamps).
 - `sentence.py`: regex sentence splitter with abbreviations.
 - `llm.py`: call Ollama to explain one line.
 - `POST /transcribe`, `POST /explain`, `GET /health`.
-- **Done when:** I upload a test recording, get sentence-level lines back, explain one, and see everything saved in SQLite. pytest passes.
+- **Done when:** I upload a test recording, get sentence-level lines back, explain one, and see everything saved in Postgres. pytest passes.
 
 ### Phase 2: live listening (browser test)
 
@@ -284,6 +279,7 @@ Finish each phase, test it, and wait for me before starting the next.
 ### Phase 5: polish
 
 - launchd service, auto-restart, log rotation.
+- Daily Postgres backup with `pg_dump` to a local folder (keep the last 14 days).
 - Optional: who is speaking (auto speaker diarization), a daily "words to learn" list, export a session to text.
 
 ## Features saved for v2 (not v1)
@@ -307,8 +303,17 @@ Finish each phase, test it, and wait for me before starting the next.
 ## Setup notes (Mac Mini M4 16 GB)
 
 ```bash
-brew install ollama ffmpeg python@3.11
+brew install ollama ffmpeg python@3.11 postgresql@17
+brew services start ollama
+brew services start postgresql@17
 ollama pull llama3.1:8b
+
+# Postgres: make the user and the two databases (real + tests)
+export PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"   # also add this line to ~/.zshrc
+createuser listen
+createdb -O listen listen
+createdb -O listen listen_test
+
 cd server && python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --host 127.0.0.1 --port 8765
@@ -317,6 +322,7 @@ tailscale serve --bg 8765        # phone reaches it at https://<mac-name>.<tailn
 
 - System Settings → Energy: prevent automatic sleep; start up automatically after a power failure.
 - FileVault on.
+- Postgres must listen on `127.0.0.1` only. Check with: `psql -d listen -c "SHOW listen_addresses;"` → `localhost`.
 - iPhone app: a free Apple ID lets me install from Xcode, but the app expires after 7 days. The $99/year developer account removes that limit.
 
 ## Decisions log (for future me)
@@ -327,7 +333,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 |---|---|---|---|
 | 1 | Audio cutting | Cut on silence (VAD). 300 ms threshold. 10 s max chunk. 0.5 s look-back. | Simplest code. Meetings have pauses. Upgrade to sliding overlap only if Phase 2 test shows word clipping. |
 | 2 | WebSocket partial frames | Removed. Only `line` and `error`. | Whisper is not real-time. Partials would run Whisper many times and show changing text. |
-| 3 | FTS5 search | 3 sync triggers on `lines`. | Without them, search returns nothing. |
+| 3 | Search | Postgres full-text search: a generated `tsvector` column + GIN index on `lines`. (Was: SQLite FTS5 + 3 triggers. Replaced by #11.) | Postgres keeps the search column up to date by itself. No triggers to forget. |
 | 4 | Explanations | One per line, cached. `UNIQUE(line_id)`. | Same line = same meaning. Fast. Cheap. |
 | 5 | Explain context | 3 lines before. Config knob. "Explain more" button uses 15. | Pronouns and topic usually sit in the last 3 lines. User controls when to go deeper. |
 | 6 | Sentence lines | Split chunks into sentences using regex + word timestamps. | Short tappable lines. One thought per line. Better UX in meetings. |
@@ -335,6 +341,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 8 | Long summaries | Chunked. ~1500 words per chunk. Combine step. | 8B model has "lost in the middle" problem. Chunking fixes it. |
 | 9 | iOS background | Audio mode + `.playAndRecord` + auto-reconnect + resume. | iOS kills background apps. These are the minimum settings to keep listening when locked. |
 | 10 | MCP transport | Streamable HTTP. | Works over Tailscale for phone + other devices. Can add stdio wrapper later if Claude Desktop needs it. |
+| 11 | Database | Plain local PostgreSQL 17 from Homebrew. Not SQLite. Not Supabase (cloud or local). | I want to learn Postgres. Better search, and `pgvector` later. Local only, so privacy stays the same. Homebrew, not Docker: fewer moving parts and less RAM. Supabase cloud breaks the privacy rule. Local Supabase needs 2–4 GB RAM and we would not use its extra features. |
 
 ## Non-negotiables (please re-read before every change)
 
