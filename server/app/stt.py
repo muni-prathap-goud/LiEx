@@ -46,20 +46,29 @@ def load_audio_file(path: str | Path) -> np.ndarray:
     return audio
 
 
-def transcribe_audio(audio: np.ndarray) -> list[Sentence]:
-    """Turn 16 kHz mono samples into sentences with times (in seconds)."""
+def transcribe_words(audio: np.ndarray) -> list[Word]:
+    """Turn 16 kHz mono samples into words with times (in seconds, from the audio start)."""
     segments, _info = get_model().transcribe(
         audio,
         language="en",
         vad_filter=True,
         word_timestamps=True,
     )
-    words = [
-        Word(text=w.word, start=round(float(w.start), 2), end=round(float(w.end), 2))
+    return [
+        Word(text=w.word, start=float(w.start), end=float(w.end))
         for segment in segments
         for w in (segment.words or [])
     ]
-    return split_words(words)
+
+
+def round_times(sentences: list[Sentence]) -> list[Sentence]:
+    """Round times to 2 decimals (10 ms). Enough for lines, and easier to read."""
+    return [Sentence(s.text, round(s.start, 2), round(s.end, 2)) for s in sentences]
+
+
+def transcribe_audio(audio: np.ndarray) -> list[Sentence]:
+    """Turn 16 kHz mono samples into sentences with times (in seconds)."""
+    return round_times(split_words(transcribe_words(audio)))
 
 
 def transcribe_file(path: str | Path) -> list[Sentence]:

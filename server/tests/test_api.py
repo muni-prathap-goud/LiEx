@@ -38,6 +38,28 @@ def fake_explain(monkeypatch):
     return calls
 
 
+# ---------- /sessions ----------
+
+
+def test_start_session(client, conn):
+    response = client.post("/sessions", json={"title": "Weekly sync"})
+
+    assert response.status_code == 200
+    session_id = response.json()["id"]
+    row = conn.execute(
+        "SELECT title, started_at, ended_at FROM sessions WHERE id = %s", (session_id,)
+    ).fetchone()
+    assert row["title"] == "Weekly sync"
+    assert row["started_at"] is not None
+    assert row["ended_at"] is None
+
+
+def test_start_session_without_title(client):
+    response = client.post("/sessions")
+    assert response.status_code == 200
+    assert isinstance(response.json()["id"], int)
+
+
 # ---------- /transcribe ----------
 
 

@@ -89,6 +89,24 @@ class ExplainOut(BaseModel):
     cached: bool
 
 
+class SessionIn(BaseModel):
+    title: str | None = None
+
+
+class SessionOut(BaseModel):
+    id: int
+
+
+# ---------- /sessions ----------
+
+
+@router.post("/sessions")
+def start_session(conn: Conn, body: SessionIn | None = None) -> SessionOut:
+    """Start a new session. The title is optional."""
+    title = body.title if body else None
+    return SessionOut(id=db.create_session(conn, title=title))
+
+
 # ---------- /transcribe ----------
 
 

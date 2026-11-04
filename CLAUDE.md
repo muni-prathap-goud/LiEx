@@ -67,7 +67,8 @@ listen-and-explain/
 │  ├─ app/
 │  │  ├─ main.py          FastAPI app, mounts routes
 │  │  ├─ config.py        settings from .env (model names, paths, ports)
-│  │  ├─ stt.py           Whisper, VAD, chunk → sentences
+│  │  ├─ stt.py           Whisper: audio → timed words → sentences
+│  │  ├─ live.py          live audio cutter: buffer, VAD, 10 s max, look-back
 │  │  ├─ llm.py           Ollama client
 │  │  ├─ prompts.py       all prompt text in one place
 │  │  ├─ db.py            Postgres schema and queries (the only file with SQL)
@@ -172,7 +173,10 @@ CREATE TABLE words (
 1. Buffer incoming audio in memory.
 2. Run **VAD** on the buffer. Silence threshold: ~300 ms.
 3. When VAD finds silence after talking (or after 10 seconds of continuous speech), take that chunk.
-4. Include a **0.5-second look-back** from before the chunk start, so Whisper has edge context. Drop the look-back part from the final text.
+4. Include a **0.5-second look-back** from before the chunk start, so Whisper has edge context.
+   - After a cut at a pause, the look-back is only silence. Keep all words. (Whisper's time for the first word is often a little early. Dropping by time here would lose real words like "The".)
+   - After a forced 10 s cut, the look-back is the end of the last chunk. Drop words whose middle is inside the look-back, so no word is saved twice.
+   - A forced cut looks for the best point in the last 2 s: a 100 ms pause, or else the quietest 20 ms (the dip between two words). Never cut in the middle of a word if we can help it.
 5. Send the chunk to Whisper with word-level timestamps turned on.
 6. **Group the timed words into sentences** using `sentence.py`. Walk through the words one by one. A word ending in `. ? !` closes the sentence, unless it is a short form (`Mr.`, `Mrs.`, `U.S.A.`, `p.m.`, etc.). `3.5` is safe because the dot is inside the word. Drop the look-back words before grouping.
 7. Each sentence gets `start_sec` from its first word and `end_sec` from its last word. No text matching is needed.
@@ -331,7 +335,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 
 | # | Topic | Decision | Why |
 |---|---|---|---|
-| 1 | Audio cutting | Cut on silence (VAD). 300 ms threshold. 10 s max chunk. 0.5 s look-back. | Simplest code. Meetings have pauses. Upgrade to sliding overlap only if Phase 2 test shows word clipping. |
+| 1 | Audio cutting | Cut on silence (VAD). 300 ms threshold. 10 s max chunk. 0.5 s look-back. Drop look-back words only after a forced cut. Forced cut goes in the quietest spot of the last 2 s. | Simplest code. Meetings have pauses. Upgrade to sliding overlap only if Phase 2 test shows word clipping. The look-back rule and quiet-spot cut came from tests: without them, first words were lost and Whisper made up words at the cut. |
 | 2 | WebSocket partial frames | Removed. Only `line` and `error`. | Whisper is not real-time. Partials would run Whisper many times and show changing text. |
 | 3 | Search | Postgres full-text search: a generated `tsvector` column + GIN index on `lines`. (Was: SQLite FTS5 + 3 triggers. Replaced by #11.) | Postgres keeps the search column up to date by itself. No triggers to forget. |
 | 4 | Explanations | One per line, cached. `UNIQUE(line_id)`. | Same line = same meaning. Fast. Cheap. |
