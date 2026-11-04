@@ -1,0 +1,151 @@
+"""Tests for the endpoints in app/api.py.
+
+They use the listen_test database and a fake Ollama.
+Whisper is real (on the short test recording).
+"""
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import api, db, llm
+from app.config import settings
+from app.main import app
+
+AUDIO = Path(__file__).parent / "audio" / "three_sentences.wav"
+
+
+@pytest.fixture
+def client(conn):
+    """A test client that uses the test database. `conn` empties it first."""
+    app.dependency_overrides[api.get_db_url] = lambda: settings.test_database_url
+    # No "with" here, so the startup code (which uses the real database) does not run.
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def fake_explain(monkeypatch):
+    """Replace Ollama. Remember each call."""
+    calls = []
+
+    def fake(text, context_lines, client=None):
+        calls.append((text, context_lines))
+        return f"Meaning: about '{text}'"
+
+    monkeypatch.setattr(llm, "explain", fake)
+    return calls
+
+
+# ---------- /transcribe ----------
+
+
+def test_transcribe_saves_lines(client, conn):
+    with AUDIO.open("rb") as f:
+        response = client.post("/transcribe", files={"file": ("meeting.wav", f)})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert [line["text"] for line in data["lines"]] == [
+        "Hi John.",
+        "The deadline is Friday.",
+        "Can you send the report?",
+    ]
+
+    saved = db.get_line(conn, data["lines"][1]["id"])
+    assert saved["text"] == "The deadline is Friday."
+    assert saved["session_id"] == data["session_id"]
+    title = conn.execute(
+        "SELECT title FROM sessions WHERE id = %s", (data["session_id"],)
+    ).fetchone()["title"]
+    assert title == "meeting.wav"
+
+
+def test_transcribe_bad_audio(client, conn):
+    response = client.post("/transcribe", files={"file": ("bad.wav", b"not audio")})
+
+    assert response.status_code == 400
+    assert "Could not read" in response.json()["detail"]
+    assert conn.execute("SELECT count(*) AS n FROM sessions").fetchone()["n"] == 0
+
+
+# ---------- /explain ----------
+
+
+def test_explain_line_uses_context_and_caches(client, conn, fake_explain):
+    session_id = db.create_session(conn)
+    ids = [db.add_line(conn, session_id, i, i + 1, f"Line {i}.") for i in range(5)]
+
+    first = client.post("/explain", json={"line_id": ids[4]})
+    assert first.status_code == 200
+    assert first.json() == {
+        "explanation": "Meaning: about 'Line 4.'",
+        "line_id": ids[4],
+        "cached": False,
+    }
+    # Ollama got the 3 lines just before it
+    assert fake_explain == [("Line 4.", ["Line 1.", "Line 2.", "Line 3."])]
+
+    second = client.post("/explain", json={"line_id": ids[4]})
+    assert second.json()["cached"] is True
+    assert len(fake_explain) == 1  # Ollama was not asked again
+
+
+def test_explain_text_is_not_saved(client, conn, fake_explain):
+    response = client.post("/explain", json={"text": "Let's touch base."})
+
+    assert response.status_code == 200
+    assert response.json()["line_id"] is None
+    assert fake_explain == [("Let's touch base.", [])]
+    assert conn.execute("SELECT count(*) AS n FROM explanations").fetchone()["n"] == 0
+
+
+def test_explain_missing_line(client, fake_explain):
+    response = client.post("/explain", json={"line_id": 999})
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("body", [{}, {"text": "  "}, {"line_id": 1, "text": "Hi."}])
+def test_explain_needs_line_id_or_text(client, body):
+    response = client.post("/explain", json=body)
+    assert response.status_code == 422
+
+
+def test_explain_when_ollama_is_down(client, monkeypatch):
+    def down(text, context_lines, client=None):
+        raise llm.LLMError("Ollama is not running.")
+
+    monkeypatch.setattr(llm, "explain", down)
+    response = client.post("/explain", json={"text": "Hi."})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Ollama is not running."
+
+
+# ---------- /health ----------
+
+
+def test_health_all_ok(client, monkeypatch):
+    monkeypatch.setattr(llm, "check_ollama", lambda client=None: None)
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ok",
+        "whisper": "ok",
+        "ollama": "ok",
+        "database": "ok",
+    }
+
+
+def test_health_shows_ollama_problem(client, monkeypatch):
+    def down(client=None):
+        raise llm.LLMError("Ollama is not running.")
+
+    monkeypatch.setattr(llm, "check_ollama", down)
+    response = client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "error"
+    assert response.json()["ollama"] == "Ollama is not running."
