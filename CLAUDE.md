@@ -1,0 +1,346 @@
+# Listen and Explain
+
+A personal tool that listens to a conversation, shows the words live, and explains any line in simple English when I ask. Everything runs on my own Mac Mini. No cloud AI services.
+
+I am the only user. I am a non-native English speaker. **Main use case: team meetings.** I want to not miss anything, and understand what was said in simple English. Explanations must be short, plain and easy to read.
+
+## Hard rules
+
+- **Local only.** Speech-to-text and the language model run on the Mac Mini. Never call OpenAI, Anthropic, Google or any other hosted AI API from this project.
+- **No public internet exposure.** The phone reaches the Mac only through Tailscale (Serve, never Funnel). Bind servers to localhost or the Tailscale interface, not 0.0.0.0.
+- **Recordings are private.** Store data only in the local SQLite file. Do not log transcript text to the console in production mode.
+- **Consent.** The app must show a clear "Recording" state while listening. Never record in the background without me starting it.
+- **Keep it simple.** Prefer fewer dependencies and plain code. Ask before adding a new framework.
+- **I build it, you help.** Work in small steps. Explain what each change does before writing large amounts of code. After each phase, stop and let me test.
+- **Simple English everywhere.** Comments, docs, UI labels, LLM prompts: short sentences, common words, no idioms.
+
+## What it does
+
+1. I tap **Listen** on my iPhone.
+2. The phone streams audio to the Mac Mini.
+3. The Mac turns speech into text and sends lines back. The phone shows them live (1–3 second delay is fine).
+4. I tap any line → **Explain** → I get a simple-English explanation: meaning, any idiom or slang, one example.
+5. During the meeting I can **star** important lines and **tag who was speaking** on a line (by hand).
+6. I tap **Stop** → the session is saved with a chunked summary (works for long meetings), a To-Do list, and a list of new words/phrases.
+7. Later I can search old sessions or ask questions about them through MCP tools.
+
+## Architecture
+
+```
+iPhone app (SwiftUI)
+   │  audio chunks over WebSocket      HTTP / MCP calls
+   ▼                                    ▼
+Tailscale private network (Serve)
+   ▼
+Mac Mini
+   └─ server/ (Python 3.11+, FastAPI)
+        ├─ stt.py        faster-whisper  → speech to text
+        ├─ llm.py        Ollama client   → explain, summarize, extract words
+        ├─ db.py         SQLite          → sessions, lines, explanations, words
+        ├─ api.py        REST + WebSocket endpoints
+        └─ mcp_server.py MCP server exposing the tools below
+```
+
+## Tech stack
+
+| Part | Choice | Notes |
+|---|---|---|
+| Mac hardware | Mac Mini, Apple M4, 16 GB RAM | |
+| Server | Python 3.11+, FastAPI, uvicorn | |
+| Speech to text | faster-whisper, default `small.en` | VAD filter on. Word-level timestamps on. whisper.cpp is the fallback if speed is a problem. |
+| Language model | Ollama with `llama3.1:8b` (default) | Model name comes from `.env`, not hard-coded. |
+| Database | SQLite (standard `sqlite3` or SQLModel) | One file: `data/listen.db` |
+| MCP | Official MCP Python SDK (`mcp`), streamable HTTP transport | |
+| iPhone app | SwiftUI, AVAudioEngine → raw 16 kHz PCM, URLSessionWebSocketTask | iOS 17+ |
+| Web test page | Browser mic via AudioWorklet → raw 16 kHz PCM (same shape as iOS) | Phase 2 only |
+| Network | Tailscale Serve | HTTPS on the tailnet only |
+| Run on boot | launchd plist | Mac Mini set to never sleep; FileVault on |
+| Tests | pytest | Use short recorded `.wav` files in `tests/audio/` |
+
+## Folder layout
+
+```
+listen-and-explain/
+├─ CLAUDE.md
+├─ README.md
+├─ server/
+│  ├─ app/
+│  │  ├─ main.py          FastAPI app, mounts routes
+│  │  ├─ config.py        settings from .env (model names, paths, ports)
+│  │  ├─ stt.py           Whisper, VAD, chunk → sentences
+│  │  ├─ llm.py           Ollama client
+│  │  ├─ prompts.py       all prompt text in one place
+│  │  ├─ db.py            SQLite schema and queries
+│  │  ├─ api.py           REST + WebSocket endpoints
+│  │  ├─ sentence.py      regex sentence splitter with abbreviation list
+│  │  └─ mcp_server.py    MCP server
+│  ├─ tests/
+│  │  ├─ audio/           short test recordings
+│  │  └─ test_*.py
+│  ├─ web_test/
+│  │  ├─ index.html       browser test page
+│  │  └─ pcm-worker.js    AudioWorklet that outputs raw 16 kHz PCM
+│  ├─ requirements.txt
+│  └─ .env.example
+├─ ios/ListenExplain/     Xcode project (SwiftUI)
+└─ ops/
+   └─ com.muni.listenexplain.plist   launchd service
+```
+
+## Database
+
+```sql
+CREATE TABLE sessions (
+  id          INTEGER PRIMARY KEY,
+  title       TEXT,
+  started_at  TEXT NOT NULL,   -- ISO 8601, local time
+  ended_at    TEXT,
+  summary     TEXT,
+  memory      TEXT             -- empty in v1. v2 will use this for rolling summary.
+);
+
+CREATE TABLE lines (
+  id          INTEGER PRIMARY KEY,
+  session_id  INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  start_sec   REAL NOT NULL,   -- offset from session start
+  end_sec     REAL NOT NULL,
+  text        TEXT NOT NULL,
+  speaker     TEXT,            -- NULL in v1 unless user tags by hand
+  starred     INTEGER NOT NULL DEFAULT 0  -- 0 or 1
+);
+
+CREATE TABLE explanations (
+  id          INTEGER PRIMARY KEY,
+  line_id     INTEGER NOT NULL UNIQUE REFERENCES lines(id) ON DELETE CASCADE,
+  explanation TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+);
+
+CREATE TABLE words (
+  id          INTEGER PRIMARY KEY,
+  session_id  INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+  phrase      TEXT NOT NULL,
+  meaning     TEXT NOT NULL,
+  example     TEXT,
+  created_at  TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE lines_fts USING fts5(text, content='lines', content_rowid='id');
+
+-- Keep the search table in sync with the lines table
+CREATE TRIGGER lines_ai AFTER INSERT ON lines BEGIN
+  INSERT INTO lines_fts(rowid, text) VALUES (new.id, new.text);
+END;
+
+CREATE TRIGGER lines_ad AFTER DELETE ON lines BEGIN
+  INSERT INTO lines_fts(lines_fts, rowid, text) VALUES('delete', old.id, old.text);
+END;
+
+CREATE TRIGGER lines_au AFTER UPDATE ON lines BEGIN
+  INSERT INTO lines_fts(lines_fts, rowid, text) VALUES('delete', old.id, old.text);
+  INSERT INTO lines_fts(rowid, text) VALUES (new.id, new.text);
+END;
+```
+
+**Notes:**
+- `explanations.line_id` is `UNIQUE`. One explanation per line, cached. If the user wants a different explanation later, we overwrite (or add a "style" column in v2).
+- `memory` column on `sessions` is empty in v1. v2 will use it to store a rolling LLM summary updated every ~20 lines.
+- `speaker` column is NULL in v1 unless the user hand-tags a line. Auto speaker detection is a v2 feature.
+- `starred` is 0 by default. The user taps a star in the app. The end-of-session summary explicitly includes starred lines.
+
+## API
+
+| Method | Path | What it does |
+|---|---|---|
+| `POST` | `/sessions` | Start a session → `{id}` |
+| `POST` | `/sessions/{id}/stop` | End session, create chunked summary, extract words |
+| `GET` | `/sessions` | List sessions (newest first) |
+| `GET` | `/sessions/{id}` | Session with lines, summary, words |
+| `POST` | `/explain` | Body `{line_id}` or `{text}` → simple explanation (saved if `line_id`, returned from cache if already exists) |
+| `POST` | `/explain_more` | Body `{line_id}`. Re-runs explain with 15 lines of context instead of 3. Overwrites the cached explanation. |
+| `POST` | `/lines/{id}/star` | Body `{starred: 0|1}`. Star or un-star a line. |
+| `POST` | `/lines/{id}/speaker` | Body `{speaker: "John"}`. Tag who said a line. |
+| `POST` | `/transcribe` | Upload a `.wav` file → lines (used in Phase 1 and tests) |
+| `WS` | `/listen/{session_id}` | Live audio in, text lines out |
+| `GET` | `/health` | Checks Whisper and Ollama are ready |
+
+### WebSocket format (`/listen/{session_id}`)
+
+- **Client → server:** binary frames of raw audio, **16 kHz, mono, 16-bit PCM**, about 0.5 s per frame. Same format from iPhone and from browser (AudioWorklet). A text frame `{"type":"stop"}` ends the stream.
+- **Server → client:** JSON text frames only:
+  - `{"type":"line","id":123,"start":12.4,"end":15.1,"text":"..."}`
+  - `{"type":"error","message":"..."}`
+- **No `partial` frames.** Whisper is not real-time. Partials would require running Whisper multiple times on the same audio and give text that keeps changing. We only send a line when it is final and saved.
+
+### Server logic for live listening
+
+1. Buffer incoming audio in memory.
+2. Run **VAD** on the buffer. Silence threshold: ~300 ms.
+3. When VAD finds silence after talking (or after 10 seconds of continuous speech), take that chunk.
+4. Include a **0.5-second look-back** from before the chunk start, so Whisper has edge context. Drop the look-back part from the final text.
+5. Send the chunk to Whisper with word-level timestamps turned on.
+6. **Split the transcribed text into sentences** using `sentence.py` (regex on `. ? !` with an abbreviation list: `Mr.`, `Mrs.`, `U.S.A.`, `3.5`, etc.).
+7. For each sentence, compute `start_sec` and `end_sec` from the word timestamps.
+8. Save each sentence as its own `lines` row.
+9. Send each line to the client as a `line` frame.
+10. On WebSocket drop: server flushes the buffer and ends the chunk cleanly. Client reconnects.
+
+## Prompts (in `prompts.py`)
+
+**Explain**
+> You help a non-native English speaker understand what someone said. Explain the sentence below in simple English. Use short sentences and common words.
+>
+> Format:
+> Meaning: one or two sentences.
+> Tricky words: any idiom, slang or hard word, with a plain meaning (skip if none).
+> Example: one short example of the same phrase used another way.
+>
+> Sentence: "{text}"
+> Context (the last 3 lines just before it): "{context}"
+
+Config knob: `EXPLAIN_CONTEXT_LINES=3` in `.env`. The "Explain with more context" button sends 15 instead.
+
+**Summarize — chunked**
+
+End-of-session summary is a **two-step chunked process** so long meetings do not overload the LLM:
+
+**Step 1 — summarize each chunk (~1500 words per chunk):**
+> Summarize this part of a meeting in 2 to 4 bullet points. Mention any decisions, deadlines, names, or action items. Simple English. Short sentences.
+>
+> Chunk text: "{chunk_text}"
+
+**Step 2 — combine chunk summaries into the final summary:**
+> You have small summaries from parts of one meeting. Combine them into one clean final summary. Keep it short and clear. Include:
+>
+> - Main points (3 to 6 bullets)
+> - Decisions
+> - To do: items (with the person if known)
+> - Starred lines: these were marked as important by the user
+>
+> Use simple English. Short sentences.
+>
+> Starred lines: "{starred_lines}"
+> Small summaries: "{per_chunk_summaries}"
+
+**Extract words**
+
+Return JSON only: `[{"phrase": "...", "meaning": "...", "example": "..."}]` for idioms, slang and less common words that appeared in this session. Max 15. Validate the JSON and retry once if it is invalid.
+
+## MCP tools (`mcp_server.py`)
+
+| Tool | Input | Returns |
+|---|---|---|
+| `explain_text` | `text`, optional `context` | Simple explanation |
+| `summarize_session` | `session_id` | Summary (creates and saves it if missing, chunked for long sessions) |
+| `get_transcript` | `session_id` | All lines with times, speakers, star flag |
+| `search_sessions` | `query`, optional `limit` | Matching lines with session title and time (FTS5) |
+| `list_words` | optional `since` (date), `limit` | Saved words and phrases |
+
+Tools are read-only except `summarize_session`, which writes the summary. No delete tool for now.
+
+## Build phases
+
+Finish each phase, test it, and wait for me before starting the next.
+
+### Phase 1: basics on the Mac (no live audio yet)
+
+- Project setup, config, `.env.example`, SQLite tables with the new columns and FTS5 triggers.
+- `stt.py`: transcribe a `.wav` file → chunks → sentences (with word timestamps).
+- `sentence.py`: regex sentence splitter with abbreviations.
+- `llm.py`: call Ollama to explain one line.
+- `POST /transcribe`, `POST /explain`, `GET /health`.
+- **Done when:** I upload a test recording, get sentence-level lines back, explain one, and see everything saved in SQLite. pytest passes.
+
+### Phase 2: live listening (browser test)
+
+- `WS /listen/{session_id}` with buffering, VAD, 10-second max chunk, 0.5-second look-back, sentence split, line saving.
+- `web_test/index.html` + `pcm-worker.js`: record from browser mic via **AudioWorklet**, downsample to 16 kHz, send raw PCM over WebSocket. **Same format iOS will send.** Shows live lines with an Explain button.
+- **Done when:** I talk into the Mac and see sentence-level lines appear in 1–3 seconds. Also tested with a real meeting recording played through my Mac speakers.
+
+### Phase 3: iPhone app
+
+- SwiftUI screens:
+  - **Live:** Listen/Stop, lines list, Explain sheet, **star button on each line**, **"tag speaker" long-press menu on each line**, "Explain with more context" option in the Explain sheet.
+  - **History:** list of sessions.
+  - **Session detail:** lines, summary, words, starred lines.
+  - **Words:** saved words and phrases.
+  - **Settings:** server URL, "Keep screen on during listening" toggle.
+- AVAudioEngine capture → convert to 16 kHz mono PCM → WebSocket (same shape as the browser).
+- **Background audio mode on** (`UIBackgroundModes = ["audio"]`).
+- `AVAudioSession` set to `.playAndRecord`, `.voiceChat` mode, `.allowBluetooth` + `.defaultToSpeaker`.
+- Mic permission string in `Info.plist`.
+- **WebSocket auto-reconnect** on drop (3 tries, 1 second apart).
+- **Save session state per line** so a crash does not lose data.
+- **Resume session prompt** on app restart if a session is still open.
+- **"Recording" indicator** always visible.
+- **Done when:** I use it from my phone on cellular through Tailscale, can lock the screen during a meeting without losing audio, and can resume after an app restart.
+
+### Phase 4: MCP server, summaries and words
+
+- `POST /sessions/{id}/stop` creates the **chunked** summary and the word list.
+- MCP server with the five tools, tested with MCP Inspector and with Claude Desktop pointed at the local server.
+- **Done when:** I can ask "what did they say about Friday?" and get the right lines back, and I can get a good summary of a 45-minute meeting.
+
+### Phase 5: polish
+
+- launchd service, auto-restart, log rotation.
+- Optional: who is speaking (auto speaker diarization), a daily "words to learn" list, export a session to text.
+
+## Features saved for v2 (not v1)
+
+- **Rolling summary** stored in `sessions.memory` — a short running summary updated every ~20 lines. Makes Explain much smarter for long sessions. We added the column already so v2 is a clean upgrade.
+- **Auto speaker detection** (speechbrain or pyannote.audio). v1 has the column and a hand-tag UI; v2 fills it automatically.
+- **Speaking coach mode:** app listens to me (not others), gives grammar tips, filler-word counts, pronunciation hints. Uses Ollama for grammar + a separate tool (likely a pronunciation model) for sound-level feedback. Same local-only rules.
+- **"Explain differently" button:** regenerates the explanation with a simpler prompt when the first one is unclear.
+- **LLM transcript clean-up before summary:** one extra pass to fix small Whisper errors before summarizing.
+
+## Coding rules
+
+- Python: type hints, small functions, `ruff` for lint and format.
+- Keep config in `.env`, never hard-code paths, ports or model names.
+- Every endpoint and MCP tool has at least one pytest test.
+- Load the Whisper model once at startup, not per request.
+- Handle the obvious failures with clear messages: Ollama not running, model not pulled, bad audio format, WebSocket drop.
+- **Simple English in all user-facing text and comments.** Short sentences. Common words.
+- Git: small commits with clear messages, one feature per commit.
+
+## Setup notes (Mac Mini M4 16 GB)
+
+```bash
+brew install ollama ffmpeg python@3.11
+ollama pull llama3.1:8b
+cd server && python3.11 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --host 127.0.0.1 --port 8765
+tailscale serve --bg 8765        # phone reaches it at https://<mac-name>.<tailnet>.ts.net
+```
+
+- System Settings → Energy: prevent automatic sleep; start up automatically after a power failure.
+- FileVault on.
+- iPhone app: a free Apple ID lets me install from Xcode, but the app expires after 7 days. The $99/year developer account removes that limit.
+
+## Decisions log (for future me)
+
+All the design calls below were made during planning. Keep them in mind when extending the code.
+
+| # | Topic | Decision | Why |
+|---|---|---|---|
+| 1 | Audio cutting | Cut on silence (VAD). 300 ms threshold. 10 s max chunk. 0.5 s look-back. | Simplest code. Meetings have pauses. Upgrade to sliding overlap only if Phase 2 test shows word clipping. |
+| 2 | WebSocket partial frames | Removed. Only `line` and `error`. | Whisper is not real-time. Partials would run Whisper many times and show changing text. |
+| 3 | FTS5 search | 3 sync triggers on `lines`. | Without them, search returns nothing. |
+| 4 | Explanations | One per line, cached. `UNIQUE(line_id)`. | Same line = same meaning. Fast. Cheap. |
+| 5 | Explain context | 3 lines before. Config knob. "Explain more" button uses 15. | Pronouns and topic usually sit in the last 3 lines. User controls when to go deeper. |
+| 6 | Sentence lines | Split chunks into sentences using regex + word timestamps. | Short tappable lines. One thought per line. Better UX in meetings. |
+| 7 | Browser mic in Phase 2 | Raw PCM via AudioWorklet. | Same format as iPhone. One server input path. Phase 2 tests the real Phase 3 server code. |
+| 8 | Long summaries | Chunked. ~1500 words per chunk. Combine step. | 8B model has "lost in the middle" problem. Chunking fixes it. |
+| 9 | iOS background | Audio mode + `.playAndRecord` + auto-reconnect + resume. | iOS kills background apps. These are the minimum settings to keep listening when locked. |
+| 10 | MCP transport | Streamable HTTP. | Works over Tailscale for phone + other devices. Can add stdio wrapper later if Claude Desktop needs it. |
+
+## Non-negotiables (please re-read before every change)
+
+1. No cloud AI. Ever.
+2. Don't bind servers to `0.0.0.0`.
+3. Don't log transcript text in production.
+4. Ask before adding a new dependency.
+5. Finish each phase. Stop. Let me test.
+6. Simple English, always.

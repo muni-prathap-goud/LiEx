@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets and local settings
+.env
+
+# Private data: the database and recordings stay on this Mac only
+data/*
+!data/.gitkeep
+
+# macOS
+.DS_Store

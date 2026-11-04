@@ -1,0 +1,84 @@
+"""Settings for the app. Values come from server/.env.
+
+If a value is missing in .env, the default below is used.
+"""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# The project folder: listen-and-explain/
+ROOT_DIR = Path(__file__).resolve().parents[2]
+SERVER_DIR = ROOT_DIR / "server"
+
+load_dotenv(SERVER_DIR / ".env")
+
+
+def _get_str(name: str, default: str) -> str:
+    return os.getenv(name, default)
+
+
+def _get_int(name: str, default: int) -> int:
+    return int(os.getenv(name, str(default)))
+
+
+def _get_float(name: str, default: float) -> float:
+    return float(os.getenv(name, str(default)))
+
+
+def _get_bool(name: str, default: bool) -> bool:
+    value = os.getenv(name, str(default)).strip().lower()
+    return value in ("1", "true", "yes", "on")
+
+
+def _get_path(name: str, default: str) -> Path:
+    """Read a path. A relative path starts from the project folder."""
+    path = Path(os.getenv(name, default))
+    return path if path.is_absolute() else ROOT_DIR / path
+
+
+@dataclass(frozen=True)
+class Settings:
+    host: str
+    port: int
+    db_path: Path
+    whisper_model: str
+    whisper_device: str
+    whisper_compute_type: str
+    ollama_url: str
+    ollama_model: str
+    ollama_timeout_sec: float
+    explain_context_lines: int
+    explain_more_context_lines: int
+    vad_min_silence_ms: int
+    max_chunk_sec: float
+    lookback_sec: float
+    debug_log_text: bool
+
+
+def load_settings() -> Settings:
+    settings = Settings(
+        host=_get_str("HOST", "127.0.0.1"),
+        port=_get_int("PORT", 8765),
+        db_path=_get_path("DB_PATH", "data/listen.db"),
+        whisper_model=_get_str("WHISPER_MODEL", "small.en"),
+        whisper_device=_get_str("WHISPER_DEVICE", "cpu"),
+        whisper_compute_type=_get_str("WHISPER_COMPUTE_TYPE", "int8"),
+        ollama_url=_get_str("OLLAMA_URL", "http://127.0.0.1:11434"),
+        ollama_model=_get_str("OLLAMA_MODEL", "llama3.1:8b"),
+        ollama_timeout_sec=_get_float("OLLAMA_TIMEOUT_SEC", 120.0),
+        explain_context_lines=_get_int("EXPLAIN_CONTEXT_LINES", 3),
+        explain_more_context_lines=_get_int("EXPLAIN_MORE_CONTEXT_LINES", 15),
+        vad_min_silence_ms=_get_int("VAD_MIN_SILENCE_MS", 300),
+        max_chunk_sec=_get_float("MAX_CHUNK_SEC", 10.0),
+        lookback_sec=_get_float("LOOKBACK_SEC", 0.5),
+        debug_log_text=_get_bool("DEBUG_LOG_TEXT", False),
+    )
+    if settings.host == "0.0.0.0":
+        raise ValueError("HOST must not be 0.0.0.0. Use 127.0.0.1.")
+    return settings
+
+
+settings = load_settings()
