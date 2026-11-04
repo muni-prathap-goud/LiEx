@@ -132,7 +132,7 @@ def test_lines_are_saved_when_connection_drops(conn):
     session_id = db.create_session(conn)
     socket = DroppingSocket(pcm_frames(AUDIO))
 
-    asyncio.run(api._listen_loop(socket, conn, session_id, live.AudioCutter()))
+    asyncio.run(api._listen_loop(socket, conn, session_id, live.LiveTranscriber()))
 
     count = conn.execute(
         "SELECT count(*) AS n FROM lines WHERE session_id = %s", (session_id,)

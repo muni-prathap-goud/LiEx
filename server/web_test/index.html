@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Listen and Explain — test</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --text: #1d1d1f; --muted: #6e6e73;
+    --line: #e5e5e5; --accent: #2563eb; --red: #dc2626; --soft: #eef2ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161618; --card: #222225; --text: #f2f2f2; --muted: #9a9aa0;
+      --line: #333336; --accent: #60a5fa; --red: #f87171; --soft: #1e2a44;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .hint { color: var(--muted); font-size: 14px; margin: 0 0 16px; }
+
+  .bar {
+    position: sticky; top: 0; z-index: 2; background: var(--bg);
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    padding: 10px 0; border-bottom: 1px solid var(--line);
+  }
+  button {
+    font: inherit; border: 0; border-radius: 10px; padding: 10px 18px;
+    cursor: pointer; background: var(--accent); color: #fff;
+  }
+  button.stop { background: var(--red); }
+  button.small { padding: 4px 12px; font-size: 14px; }
+  button:disabled { opacity: 0.4; cursor: default; }
+
+  .rec {
+    display: inline-flex; align-items: center; gap: 8px;
+    color: var(--red); font-weight: 600;
+  }
+  .rec .dot {
+    width: 12px; height: 12px; border-radius: 50%; background: var(--red);
+    animation: pulse 1.2s infinite;
+  }
+  @keyframes pulse { 50% { opacity: 0.25; } }
+  #status { color: var(--muted); font-size: 14px; }
+  #status.error { color: var(--red); }
+
+  ol#lines { list-style: none; padding: 0; margin: 16px 0 0; }
+  ol#lines li {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px; margin-bottom: 8px; cursor: pointer;
+  }
+  ol#lines li.selected { border-color: var(--accent); }
+  .time { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .row { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; }
+  .explain {
+    margin-top: 10px; padding: 10px 12px; border-radius: 8px;
+    background: var(--soft); font-size: 16px;
+  }
+  .empty { color: var(--muted); text-align: center; padding: 30px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Listen and Explain</h1>
+  <p class="hint">Browser test page. Use Chrome or Safari. Tap a line to explain it.</p>
+
+  <div class="bar">
+    <button id="listen">Listen</button>
+    <button id="stop" class="stop" hidden>Stop</button>
+    <span id="rec" class="rec" hidden><span class="dot"></span>Recording <span id="clock">0:00</span></span>
+    <span id="status"></span>
+  </div>
+
+  <ol id="lines"></ol>
+  <p id="empty" class="empty">No lines yet. Tap Listen and start talking.</p>
+</main>
+
+<script>
+// ---------- Small helpers ----------
+
+const $ = (id) => document.getElementById(id);
+
+function setStatus(text, isError = false) {
+  $("status").textContent = text;
+  $("status").className = isError ? "error" : "";
+}
+
+function formatTime(sec) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60).toString().padStart(2, "0");
+  return `${m}:${s}`;
+}
+
+// Show Ollama's Markdown safely: escape HTML first, then **bold** and new lines.
+function renderMarkdown(text) {
+  const safe = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return safe.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
+}
+
+// ---------- Recording state ----------
+
+let ws = null;
+let audioContext = null;
+let micStream = null;
+let worker = null;
+let clockTimer = null;
+
+function showRecording(on) {
+  $("listen").hidden = on;
+  $("stop").hidden = !on;
+  $("rec").hidden = !on;
+  if (on) {
+    const started = Date.now();
+    $("clock").textContent = "0:00";
+    clockTimer = setInterval(() => {
+      $("clock").textContent = formatTime((Date.now() - started) / 1000);
+    }, 500);
+  } else {
+    clearInterval(clockTimer);
+  }
+}
+
+function stopMic() {
+  if (micStream) micStream.getTracks().forEach((t) => t.stop());
+  if (audioContext) audioContext.close();
+  micStream = null;
+  audioContext = null;
+  worker = null;
+}
+
+// ---------- Listen ----------
+
+async function startListening() {
+  $("listen").disabled = true;
+  try {
+    // 1. Start a session on the server
+    const title = "Browser test " + new Date().toLocaleString();
+    const res = await fetch("/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title }),
+    });
+    if (!res.ok) throw new Error("Could not start a session.");
+    const { id } = await res.json();
+
+    // 2. Open the mic. Echo cancel is off, so a recording played on the
+    //    Mac speakers is not removed. Auto gain helps with quiet voices.
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+    });
+
+    // 3. Open the WebSocket
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${scheme}://${location.host}/listen/${id}`);
+    ws.binaryType = "arraybuffer";
+    ws.onmessage = onServerMessage;
+    ws.onclose = onSocketClosed;
+    await new Promise((resolve, reject) => {
+      ws.onopen = resolve;
+      ws.onerror = () => reject(new Error("Could not connect to the server."));
+    });
+
+    // 4. Mic -> AudioWorklet (16 kHz PCM) -> WebSocket
+    audioContext = new AudioContext();
+    await audioContext.audioWorklet.addModule("pcm-worker.js");
+    const source = audioContext.createMediaStreamSource(micStream);
+    worker = new AudioWorkletNode(audioContext, "pcm-worker");
+    worker.port.onmessage = (event) => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(event.data);
+    };
+    // Connect to a silent output, so the browser keeps the worker running.
+    const mute = audioContext.createGain();
+    mute.gain.value = 0;
+    source.connect(worker).connect(mute).connect(audioContext.destination);
+
+    showRecording(true);
+    setStatus(`Session ${id}. Mic rate ${audioContext.sampleRate} Hz → 16000 Hz.`);
+  } catch (err) {
+    stopMic();
+    if (ws) ws.close();
+    setStatus(err.message || String(err), true);
+  } finally {
+    $("listen").disabled = false;
+  }
+}
+
+function stopListening() {
+  $("stop").disabled = true;
+  showRecording(false);
+  setStatus("Stopping… finishing the last lines.");
+  if (worker) worker.port.postMessage("flush"); // send the last part of the audio
+  // Give the worker a moment to send its last frame, then say stop.
+  setTimeout(() => {
+    stopMic();
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "stop" }));
+  }, 150);
+}
+
+function onServerMessage(event) {
+  const msg = JSON.parse(event.data);
+  if (msg.type === "line") addLine(msg);
+  else if (msg.type === "error") setStatus(msg.message, true);
+}
+
+function onSocketClosed() {
+  const wasRecording = !$("rec").hidden;
+  showRecording(false);
+  stopMic();
+  ws = null;
+  $("stop").disabled = false;
+  if (wasRecording) setStatus("Connection lost. Tap Listen to start again.", true);
+  else setStatus("Stopped. All lines are saved.");
+}
+
+// ---------- Lines and Explain ----------
+
+function addLine(line) {
+  $("empty").hidden = true;
+  const li = document.createElement("li");
+  li.dataset.id = line.id;
+
+  const row = document.createElement("div");
+  row.className = "row";
+  const text = document.createElement("span");
+  text.textContent = line.text;
+  const time = document.createElement("span");
+  time.className = "time";
+  time.textContent = formatTime(line.start);
+  row.append(text, time);
+  li.append(row);
+
+  li.addEventListener("click", () => selectLine(li));
+  $("lines").append(li);
+  li.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function selectLine(li) {
+  document.querySelectorAll("#lines li.selected").forEach((el) => {
+    if (el !== li) el.classList.remove("selected");
+  });
+  li.classList.add("selected");
+  if (li.querySelector("button, .explain")) return;
+
+  const button = document.createElement("button");
+  button.className = "small";
+  button.textContent = "Explain";
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    explainLine(li, button);
+  });
+  li.append(button);
+}
+
+async function explainLine(li, button) {
+  button.disabled = true;
+  button.textContent = "Thinking…";
+  try {
+    const res = await fetch("/explain", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ line_id: Number(li.dataset.id) }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Explain failed.");
+    const box = document.createElement("div");
+    box.className = "explain";
+    box.innerHTML = renderMarkdown(data.explanation);
+    button.replaceWith(box);
+  } catch (err) {
+    button.disabled = false;
+    button.textContent = "Explain";
+    setStatus(err.message || String(err), true);
+  }
+}
+
+$("listen").addEventListener("click", startListening);
+$("stop").addEventListener("click", stopListening);
+</script>
+</body>
+</html>

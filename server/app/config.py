@@ -42,6 +42,7 @@ class Settings:
     whisper_model: str
     whisper_device: str
     whisper_compute_type: str
+    whisper_words: str
     ollama_url: str
     ollama_model: str
     ollama_timeout_sec: float
@@ -49,8 +50,10 @@ class Settings:
     explain_context_lines: int
     explain_more_context_lines: int
     vad_min_silence_ms: int
+    vad_min_speech_ms: int
     max_chunk_sec: float
     lookback_sec: float
+    line_join_wait_sec: float
     debug_log_text: bool
 
 
@@ -67,6 +70,7 @@ def load_settings() -> Settings:
         whisper_model=_get_str("WHISPER_MODEL", "small.en"),
         whisper_device=_get_str("WHISPER_DEVICE", "cpu"),
         whisper_compute_type=_get_str("WHISPER_COMPUTE_TYPE", "int8"),
+        whisper_words=_get_str("WHISPER_WORDS", ""),
         ollama_url=_get_str("OLLAMA_URL", "http://127.0.0.1:11434"),
         ollama_model=_get_str("OLLAMA_MODEL", "llama3.1:8b"),
         ollama_timeout_sec=_get_float("OLLAMA_TIMEOUT_SEC", 120.0),
@@ -74,8 +78,10 @@ def load_settings() -> Settings:
         explain_context_lines=_get_int("EXPLAIN_CONTEXT_LINES", 3),
         explain_more_context_lines=_get_int("EXPLAIN_MORE_CONTEXT_LINES", 15),
         vad_min_silence_ms=_get_int("VAD_MIN_SILENCE_MS", 300),
+        vad_min_speech_ms=_get_int("VAD_MIN_SPEECH_MS", 250),
         max_chunk_sec=_get_float("MAX_CHUNK_SEC", 10.0),
         lookback_sec=_get_float("LOOKBACK_SEC", 0.5),
+        line_join_wait_sec=_get_float("LINE_JOIN_WAIT_SEC", 2.0),
         debug_log_text=_get_bool("DEBUG_LOG_TEXT", False),
     )
     if settings.host == "0.0.0.0":

@@ -117,6 +117,18 @@ def get_line(conn: psycopg.Connection, line_id: int) -> Row | None:
     ).fetchone()
 
 
+def get_recent_lines(conn: psycopg.Connection, session_id: int, n: int) -> list[Row]:
+    """Return the last n lines of a session, in time order (oldest first)."""
+    rows = conn.execute(
+        f"""
+        SELECT {LINE_COLUMNS} FROM lines WHERE session_id = %s
+        ORDER BY start_sec DESC, id DESC LIMIT %s
+        """,
+        (session_id, n),
+    ).fetchall()
+    return list(reversed(rows))
+
+
 def get_lines_before(conn: psycopg.Connection, line_id: int, n: int) -> list[Row]:
     """Return up to n lines just before this line, in the same session.
 

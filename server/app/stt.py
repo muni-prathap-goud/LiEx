@@ -46,19 +46,52 @@ def load_audio_file(path: str | Path) -> np.ndarray:
     return audio
 
 
-def transcribe_words(audio: np.ndarray) -> list[Word]:
-    """Turn 16 kHz mono samples into words with times (in seconds, from the audio start)."""
+# Whisper's own rule for "this part is probably not speech":
+# high no-speech score AND low confidence. We drop those parts.
+NO_SPEECH_PROB = 0.6
+LOW_LOGPROB = -1.0
+
+
+def build_prompt(context: str | None) -> str | None:
+    """The text Whisper sees before the audio: the word list, then the context.
+
+    We put the word list in the prompt text, not in Whisper's "hotwords" option.
+    In a test, "hotwords" alone made Whisper skip half of a chunk that started
+    in the middle of speech. The prompt text fixed the names just as well.
+    """
+    parts = []
+    if settings.whisper_words.strip():
+        parts.append(f"Words: {settings.whisper_words.strip()}.")
+    if context and context.strip():
+        parts.append(context.strip())
+    return " ".join(parts) or None
+
+
+def transcribe_words(audio: np.ndarray, context: str | None = None) -> list[Word]:
+    """Turn 16 kHz mono samples into words with times (in seconds, from the audio start).
+
+    context: the last words said before this audio. It helps Whisper with the
+    topic, spelling and punctuation. The word list from .env (WHISPER_WORDS)
+    is always sent too.
+    """
     segments, _info = get_model().transcribe(
         audio,
         language="en",
         vad_filter=True,
         word_timestamps=True,
+        initial_prompt=build_prompt(context),
     )
-    return [
-        Word(text=w.word, start=float(w.start), end=float(w.end))
-        for segment in segments
-        for w in (segment.words or [])
-    ]
+    words = []
+    for segment in segments:
+        if (
+            segment.no_speech_prob > NO_SPEECH_PROB
+            and segment.avg_logprob < LOW_LOGPROB
+        ):
+            continue
+        words += [
+            Word(w.word, float(w.start), float(w.end)) for w in segment.words or []
+        ]
+    return words
 
 
 def round_times(sentences: list[Sentence]) -> list[Sentence]:

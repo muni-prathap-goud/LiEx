@@ -177,12 +177,20 @@ CREATE TABLE words (
    - After a cut at a pause, the look-back is only silence. Keep all words. (Whisper's time for the first word is often a little early. Dropping by time here would lose real words like "The".)
    - After a forced 10 s cut, the look-back is the end of the last chunk. Drop words whose middle is inside the look-back, so no word is saved twice.
    - A forced cut looks for the best point in the last 2 s: a 100 ms pause, or else the quietest 20 ms (the dip between two words). Never cut in the middle of a word if we can help it.
-5. Send the chunk to Whisper with word-level timestamps turned on.
+5. Send the chunk to Whisper with word-level timestamps turned on. Also send:
+   - **Context:** the last ~40 words said (`initial_prompt`). Helps topic, spelling and punctuation.
+   - **Word list:** names and work words from `WHISPER_WORDS` in `.env`. Put them **inside the prompt text** ("Words: Priya, GTM. <context>"). Do **not** use Whisper's `hotwords` option: in a test, it made Whisper skip half of a chunk that started mid-speech.
+
+   Drop made-up text:
+   - VAD ignores speech shorter than `VAD_MIN_SPEECH_MS` (250 ms): coughs, clicks.
+   - Drop Whisper segments with `no_speech_prob > 0.6` and `avg_logprob < -1.0` (Whisper's own "not speech" rule).
+   - On chunks under 1.5 s, drop known noise phrases ("Thanks for watching!", "you", "Bye.", "um").
 6. **Group the timed words into sentences** using `sentence.py`. Walk through the words one by one. A word ending in `. ? !` closes the sentence, unless it is a short form (`Mr.`, `Mrs.`, `U.S.A.`, `p.m.`, etc.). `3.5` is safe because the dot is inside the word. Drop the look-back words before grouping.
 7. Each sentence gets `start_sec` from its first word and `end_sec` from its last word. No text matching is needed.
-8. Save each sentence as its own `lines` row.
-9. Send each line to the client as a `line` frame.
-10. On WebSocket drop: server flushes the buffer and ends the chunk cleanly. Client reconnects.
+8. **Hold short or cut-off lines.** A line with fewer than 4 words, or with no end mark, is held. If more speech comes within `LINE_JOIN_WAIT_SEC` (2 s), run Whisper again on the held audio + the new chunk together, and let Whisper decide if it is one sentence or two. If no speech comes, send the held line as it is. (Whisper adds a dot at the end of almost every chunk it hears alone, so joining by text does not work. Re-running on the joined audio does.)
+9. Save each sentence as its own `lines` row.
+10. Send each line to the client as a `line` frame.
+11. On WebSocket drop: server flushes the buffer and ends the chunk cleanly. Client reconnects.
 
 ## Prompts (in `prompts.py`)
 
@@ -254,6 +262,7 @@ Finish each phase, test it, and wait for me before starting the next.
 
 - `WS /listen/{session_id}` with buffering, VAD, 10-second max chunk, 0.5-second look-back, sentence split, line saving.
 - `web_test/index.html` + `pcm-worker.js`: record from browser mic via **AudioWorklet**, downsample to 16 kHz, send raw PCM over WebSocket. **Same format iOS will send.** Shows live lines with an Explain button. Explanations come as Markdown (`**Meaning:**`): show `**text**` as bold, not as stars.
+- The server serves the page at `http://127.0.0.1:8765/test/`. Mic settings: echo cancel **off** (so a recording played on the Mac speakers is not removed), noise suppression off, auto gain on.
 - **Done when:** I talk into the Mac and see sentence-level lines appear in 1–3 seconds. Also tested with a real meeting recording played through my Mac speakers.
 
 ### Phase 3: iPhone app
@@ -347,6 +356,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 10 | MCP transport | Streamable HTTP. | Works over Tailscale for phone + other devices. Can add stdio wrapper later if Claude Desktop needs it. |
 | 11 | Database | Plain local PostgreSQL 17 from Homebrew. Not SQLite. Not Supabase (cloud or local). | I want to learn Postgres. Better search, and `pgvector` later. Local only, so privacy stays the same. Homebrew, not Docker: fewer moving parts and less RAM. Supabase cloud breaks the privacy rule. Local Supabase needs 2–4 GB RAM and we would not use its extra features. |
 | 12 | Explanation format | Keep Ollama's Markdown (`**bold**` labels). Do not strip it. The iPhone app and the browser page show it as bold. | Bold labels (Meaning, Tricky words, Example) are easier to read in a meeting. SwiftUI shows Markdown with one line of code. |
+| 13 | Live line quality | Hold short/cut-off lines and re-run Whisper on the joined audio. Give Whisper context + a word list. Drop made-up noise text. | First real test (2026-11-03) showed sentences cut into pieces, made-up text on noise ("Thanks for watching!"), and wrong names ("Pria" for Priya). |
 
 ## Non-negotiables (please re-read before every change)
 

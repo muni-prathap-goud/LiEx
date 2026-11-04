@@ -4,13 +4,25 @@ We feed test recordings in 0.5 s frames, like the browser and iPhone will.
 Whisper and the VAD are real.
 """
 
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
+from app import stt
 from app.config import settings
-from app.live import AudioCutter, Chunk, chunk_to_sentences
+from app.live import (
+    AudioCutter,
+    Chunk,
+    LiveTranscriber,
+    chunk_to_sentences,
+    is_made_up,
+    should_hold,
+)
+from app.sentence import Sentence
 from app.stt import SAMPLE_RATE, load_audio_file
 
 AUDIO_DIR = Path(__file__).parent / "audio"
@@ -45,8 +57,8 @@ def real_length(chunk: Chunk) -> float:
 
 
 def plain(text: str) -> str:
-    """Lower case, no end mark. Whisper sometimes skips the dot on a short chunk."""
-    return text.lower().rstrip(".?!")
+    """Lower case, no commas, no end mark. Whisper is not always the same on these."""
+    return text.lower().replace(",", "").rstrip(".?!")
 
 
 def test_three_sentences_come_out_as_three_lines():
@@ -98,3 +110,169 @@ def test_lines_do_not_overlap_in_time():
     lines = stream_lines(load_audio_file(LONG_TALK))
     for before, after in pairwise(lines):
         assert before.end <= after.start + 0.05
+
+
+# ---------- Fix 1: hold short lines and join with the next part ----------
+
+PAUSE_IN_SENTENCE = AUDIO_DIR / "pause_in_sentence.wav"
+# Made with: say -o pause_in_sentence.wav --file-format=WAVE --data-format=LEI16@16000
+#   "It has attendance [[slnc 800]] fees records and transport. [[slnc 900]]
+#    Notifications are in one place."
+
+
+def live_lines(audio: np.ndarray, transcriber: LiveTranscriber | None = None):
+    """Send audio + 3 s of silence through LiveTranscriber. Return all lines."""
+    t = transcriber or LiveTranscriber()
+    audio = np.concatenate([audio, np.zeros(3 * SAMPLE_RATE, dtype=np.float32)])
+    lines = []
+    for i in range(0, audio.size, FRAME):
+        lines += t.add_audio(audio[i : i + FRAME])
+    return lines + t.finish()
+
+
+def test_pause_in_sentence_gives_one_line():
+    lines = live_lines(load_audio_file(PAUSE_IN_SENTENCE))
+
+    assert len(lines) == 2
+    first = lines[0].text.lower()
+    assert "attendance" in first and "transport" in first
+    assert "notifications" in lines[1].text.lower()
+
+
+def test_live_three_sentences_stay_three_lines():
+    lines = live_lines(load_audio_file(THREE_SENTENCES))
+    assert [plain(s.text) for s in lines] == [
+        "hi john",
+        "the deadline is friday",
+        "can you send the report",
+    ]
+
+
+def test_live_long_talk_keeps_all_words_once():
+    lines = live_lines(load_audio_file(LONG_TALK))
+    text = " ".join(s.text for s in lines).lower()
+    for word in ("login", "payment", "design", "report", "manager", "quarter"):
+        assert text.count(word) == 1, f"'{word}' should appear once in: {text}"
+
+
+@pytest.mark.parametrize(
+    ("text", "start", "end", "hold"),
+    [
+        ("Hi John.", 0.0, 0.5, True),  # short
+        ("It has attendance", 0.0, 1.0, True),  # no end mark
+        ("The deadline is Friday.", 0.0, 1.0, False),  # normal line
+        ("and then we will keep on talking for a long long time", 0.0, 25.0, False),
+    ],
+)
+def test_should_hold(text, start, end, hold):
+    assert should_hold(Sentence(text, start, end)) is hold
+
+
+# ---------- Fix 2: drop made-up text on noise ----------
+
+
+@pytest.mark.parametrize(
+    ("text", "chunk_sec", "made_up"),
+    [
+        ("Thanks for watching!", 0.4, True),
+        ("you", 0.2, True),
+        ("Bye.", 0.5, True),
+        ("Bye.", 2.5, False),  # a long chunk: a real "Bye."
+        ("Thanks for watching the demo with us.", 0.4, False),  # not the exact phrase
+        ("Fees", 0.5, False),
+    ],
+)
+def test_is_made_up(text, chunk_sec, made_up):
+    assert is_made_up([Sentence(text, 0.0, chunk_sec)], chunk_sec) is made_up
+
+
+def test_short_click_is_not_speech():
+    # 3 s of silence with one 0.1 s burst of noise in the middle
+    rng = np.random.default_rng(0)
+    audio = np.zeros(3 * SAMPLE_RATE, dtype=np.float32)
+    audio[SAMPLE_RATE : SAMPLE_RATE + 1600] = rng.uniform(-0.5, 0.5, 1600)
+    assert stream(audio) == []
+
+
+def test_segments_marked_not_speech_are_dropped(monkeypatch):
+    class Seg:
+        def __init__(self, text, no_speech_prob, avg_logprob):
+            self.no_speech_prob = no_speech_prob
+            self.avg_logprob = avg_logprob
+            self.words = [SimpleNamespace(word=text, start=0.0, end=0.5)]
+
+    class FakeModel:
+        def transcribe(self, audio, **kwargs):
+            segs = [Seg("real", 0.1, -0.3), Seg("noise", 0.9, -1.5)]
+            return segs, None
+
+    monkeypatch.setattr(stt, "get_model", lambda: FakeModel())
+    words = stt.transcribe_words(np.zeros(SAMPLE_RATE, dtype=np.float32))
+    assert [w.text for w in words] == ["real"]
+
+
+# ---------- Fix 3A and 3B: context and word list go to Whisper ----------
+
+
+def test_whisper_gets_context_and_word_list(monkeypatch):
+    seen = {}
+
+    class FakeModel:
+        def transcribe(self, audio, **kwargs):
+            seen.update(kwargs)
+            return [], None
+
+    monkeypatch.setattr(stt, "get_model", lambda: FakeModel())
+    monkeypatch.setattr(stt, "settings", replace(settings, whisper_words="Priya, GTM"))
+
+    stt.transcribe_words(
+        np.zeros(SAMPLE_RATE, dtype=np.float32), "We talked about fees."
+    )
+
+    # The word list goes inside the prompt text, not in "hotwords" (see build_prompt).
+    assert seen["initial_prompt"] == "Words: Priya, GTM. We talked about fees."
+    assert "hotwords" not in seen
+
+
+@pytest.mark.parametrize(
+    ("words", "context", "prompt"),
+    [
+        ("", None, None),
+        ("", "Hi.", "Hi."),
+        ("Priya", None, "Words: Priya."),
+        ("  ", "  ", None),
+    ],
+)
+def test_build_prompt(monkeypatch, words, context, prompt):
+    monkeypatch.setattr(stt, "settings", replace(settings, whisper_words=words))
+    assert stt.build_prompt(context) == prompt
+
+
+def test_word_list_does_not_lose_words(monkeypatch):
+    # With Whisper's "hotwords" option, this chunk lost half its words.
+    monkeypatch.setattr(
+        stt, "settings", replace(settings, whisper_words="Muniprathap, Priya, GTM, MCP")
+    )
+    for lines in (
+        stream_lines(load_audio_file(LONG_TALK)),
+        live_lines(load_audio_file(LONG_TALK)),
+    ):
+        text = " ".join(s.text for s in lines).lower()
+        for word in ("login", "payment", "report", "manager", "month", "quarter"):
+            assert word in text, f"'{word}' is missing in: {text}"
+
+
+def test_live_transcriber_passes_recent_lines_as_context(monkeypatch):
+    contexts = []
+
+    def fake_words(audio, context=None):
+        contexts.append(context)
+        return [stt.Word(" Okay, next point.", 0.1, 0.6)]
+
+    monkeypatch.setattr(stt, "transcribe_words", fake_words)
+    t = LiveTranscriber(context="The budget is ready.")
+    live_lines(load_audio_file(THREE_SENTENCES), t)
+
+    assert contexts[0] == "The budget is ready."
+    # Later chunks also get the lines that came before them
+    assert "Okay, next point." in contexts[-1]

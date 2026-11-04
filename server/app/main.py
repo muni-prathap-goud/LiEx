@@ -8,9 +8,10 @@ from contextlib import asynccontextmanager
 
 import psycopg
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app import api, db, stt
-from app.config import settings
+from app.config import SERVER_DIR, settings
 
 
 @asynccontextmanager
@@ -27,3 +28,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Listen and Explain", lifespan=lifespan)
 app.include_router(api.router)
+
+# Browser test page (Phase 2): http://127.0.0.1:8765/test/
+app.mount(
+    "/test", StaticFiles(directory=SERVER_DIR / "web_test", html=True), name="test"
+)

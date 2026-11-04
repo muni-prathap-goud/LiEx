@@ -171,3 +171,16 @@ def test_health_shows_ollama_problem(client, monkeypatch):
     assert response.status_code == 503
     assert response.json()["status"] == "error"
     assert response.json()["ollama"] == "Ollama is not running."
+
+
+# ---------- Browser test page ----------
+
+
+def test_test_page_is_served(client):
+    page = client.get("/test/")
+    assert page.status_code == 200
+    assert "Listen and Explain" in page.text
+
+    worker = client.get("/test/pcm-worker.js")
+    assert worker.status_code == 200
+    assert "registerProcessor" in worker.text

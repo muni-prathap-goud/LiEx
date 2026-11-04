@@ -246,26 +246,22 @@ def frame_problem(data: bytes) -> str | None:
     return None
 
 
-def save_chunks(
-    conn: psycopg.Connection, session_id: int, chunks: list[live.Chunk]
+def save_lines(
+    conn: psycopg.Connection, session_id: int, sentences: list[live.Sentence]
 ) -> list[dict]:
-    """Run Whisper on the chunks and save each sentence as a line.
-
-    This is slow (Whisper), so we run it in a separate thread.
-    """
+    """Save each finished sentence as a line. Return the frames to send."""
     frames = []
-    for chunk in chunks:
-        for s in live.chunk_to_sentences(chunk):
-            line_id = db.add_line(conn, session_id, s.start, s.end, s.text)
-            frames.append(
-                {
-                    "type": "line",
-                    "id": line_id,
-                    "start": s.start,
-                    "end": s.end,
-                    "text": s.text,
-                }
-            )
+    for s in sentences:
+        line_id = db.add_line(conn, session_id, s.start, s.end, s.text)
+        frames.append(
+            {
+                "type": "line",
+                "id": line_id,
+                "start": s.start,
+                "end": s.end,
+                "text": s.text,
+            }
+        )
     return frames
 
 
@@ -302,14 +298,22 @@ async def listen(ws: WebSocket, session_id: int, url: DbUrl) -> None:
             return
 
         # Times continue from the session start, also after a reconnect.
-        cutter = live.AudioCutter(start_sec=session["elapsed_sec"])
-        await _listen_loop(ws, conn, session_id, cutter)
+        # The last lines (if any) give Whisper context after a reconnect.
+        recent = db.get_recent_lines(conn, session_id, 3)
+        transcriber = live.LiveTranscriber(
+            start_sec=session["elapsed_sec"],
+            context=" ".join(row["text"] for row in recent),
+        )
+        await _listen_loop(ws, conn, session_id, transcriber)
     finally:
         conn.close()
 
 
 async def _listen_loop(
-    ws: WebSocket, conn: psycopg.Connection, session_id: int, cutter: live.AudioCutter
+    ws: WebSocket,
+    conn: psycopg.Connection,
+    session_id: int,
+    transcriber: live.LiveTranscriber,
 ) -> None:
     try:
         while True:
@@ -324,19 +328,16 @@ async def _listen_loop(
                 if problem:
                     await send_error(ws, problem)
                     continue
-                chunks = cutter.add(pcm_to_samples(data))
-                if chunks:
-                    frames = await asyncio.to_thread(
-                        save_chunks, conn, session_id, chunks
-                    )
-                    await send_frames(ws, frames)
+                # VAD and Whisper are slow, so they run in a separate thread.
+                sentences = await asyncio.to_thread(
+                    transcriber.add_audio, pcm_to_samples(data)
+                )
+                await send_frames(ws, save_lines(conn, session_id, sentences))
                 continue
 
             if _is_stop(message.get("text")):
-                frames = await asyncio.to_thread(
-                    save_chunks, conn, session_id, cutter.flush()
-                )
-                await send_frames(ws, frames)
+                sentences = await asyncio.to_thread(transcriber.finish)
+                await send_frames(ws, save_lines(conn, session_id, sentences))
                 await ws.close(code=1000)
                 return
 
@@ -347,7 +348,8 @@ async def _listen_loop(
     except WebSocketDisconnect:
         # The connection dropped. Save what is left in the buffer.
         # We cannot send it now. The client can load it later.
-        await asyncio.to_thread(save_chunks, conn, session_id, cutter.flush())
+        sentences = await asyncio.to_thread(transcriber.finish)
+        save_lines(conn, session_id, sentences)
 
 
 def _is_stop(text: str | None) -> bool:
