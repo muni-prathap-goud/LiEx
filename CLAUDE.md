@@ -249,13 +249,13 @@ Finish each phase, test it, and wait for me before starting the next.
 ### Phase 2: live listening (browser test)
 
 - `WS /listen/{session_id}` with buffering, VAD, 10-second max chunk, 0.5-second look-back, sentence split, line saving.
-- `web_test/index.html` + `pcm-worker.js`: record from browser mic via **AudioWorklet**, downsample to 16 kHz, send raw PCM over WebSocket. **Same format iOS will send.** Shows live lines with an Explain button.
+- `web_test/index.html` + `pcm-worker.js`: record from browser mic via **AudioWorklet**, downsample to 16 kHz, send raw PCM over WebSocket. **Same format iOS will send.** Shows live lines with an Explain button. Explanations come as Markdown (`**Meaning:**`): show `**text**` as bold, not as stars.
 - **Done when:** I talk into the Mac and see sentence-level lines appear in 1–3 seconds. Also tested with a real meeting recording played through my Mac speakers.
 
 ### Phase 3: iPhone app
 
 - SwiftUI screens:
-  - **Live:** Listen/Stop, lines list, Explain sheet, **star button on each line**, **"tag speaker" long-press menu on each line**, "Explain with more context" option in the Explain sheet.
+  - **Live:** Listen/Stop, lines list, Explain sheet, **star button on each line**, **"tag speaker" long-press menu on each line**, "Explain with more context" option in the Explain sheet. The Explain sheet shows the explanation as Markdown (`AttributedString(markdown:)`), so `**Meaning:**` shows as bold.
   - **History:** list of sessions.
   - **Session detail:** lines, summary, words, starred lines.
   - **Words:** saved words and phrases.
@@ -342,6 +342,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 9 | iOS background | Audio mode + `.playAndRecord` + auto-reconnect + resume. | iOS kills background apps. These are the minimum settings to keep listening when locked. |
 | 10 | MCP transport | Streamable HTTP. | Works over Tailscale for phone + other devices. Can add stdio wrapper later if Claude Desktop needs it. |
 | 11 | Database | Plain local PostgreSQL 17 from Homebrew. Not SQLite. Not Supabase (cloud or local). | I want to learn Postgres. Better search, and `pgvector` later. Local only, so privacy stays the same. Homebrew, not Docker: fewer moving parts and less RAM. Supabase cloud breaks the privacy rule. Local Supabase needs 2–4 GB RAM and we would not use its extra features. |
+| 12 | Explanation format | Keep Ollama's Markdown (`**bold**` labels). Do not strip it. The iPhone app and the browser page show it as bold. | Bold labels (Meaning, Tricky words, Example) are easier to read in a meeting. SwiftUI shows Markdown with one line of code. |
 
 ## Non-negotiables (please re-read before every change)
 

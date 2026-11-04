@@ -45,6 +45,7 @@ class Settings:
     ollama_url: str
     ollama_model: str
     ollama_timeout_sec: float
+    ollama_keep_alive: str
     explain_context_lines: int
     explain_more_context_lines: int
     vad_min_silence_ms: int
@@ -69,6 +70,7 @@ def load_settings() -> Settings:
         ollama_url=_get_str("OLLAMA_URL", "http://127.0.0.1:11434"),
         ollama_model=_get_str("OLLAMA_MODEL", "llama3.1:8b"),
         ollama_timeout_sec=_get_float("OLLAMA_TIMEOUT_SEC", 120.0),
+        ollama_keep_alive=_get_str("OLLAMA_KEEP_ALIVE", "5m"),
         explain_context_lines=_get_int("EXPLAIN_CONTEXT_LINES", 3),
         explain_more_context_lines=_get_int("EXPLAIN_MORE_CONTEXT_LINES", 15),
         vad_min_silence_ms=_get_int("VAD_MIN_SILENCE_MS", 300),
