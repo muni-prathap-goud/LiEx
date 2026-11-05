@@ -64,6 +64,68 @@ struct APIClient {
         return try JSONDecoder().decode(Answer.self, from: data).lines
     }
 
+    func setStar(lineId: Int, starred: Bool) async throws {
+        _ = try await post("lines/\(lineId)/star", json: ["starred": starred])
+    }
+
+    /// An empty name removes the tag.
+    func setSpeaker(lineId: Int, speaker: String?) async throws {
+        _ = try await post("lines/\(lineId)/speaker", json: ["speaker": speaker ?? ""])
+    }
+
+    /// Explain a line. The answer comes in pieces; onText gets each piece at once.
+    /// more = true uses the 15 lines before it and replaces the saved answer.
+    /// Returns true if the answer came from the cache.
+    @discardableResult
+    func explainStream(
+        lineId: Int, more: Bool, onText: (String) -> Void
+    ) async throws -> Bool {
+        let path = more ? "explain_more/stream" : "explain/stream"
+        var request = URLRequest(url: baseURL.appending(path: path))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120  // a cold model can take a few seconds to start
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["line_id": lineId])
+
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        } catch is URLError {
+            throw APIError.cannotConnect
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status != 200 {
+            var body = Data()
+            for try await byte in bytes { body.append(byte) }
+            throw APIError.server(Self.message(from: body, status: status))
+        }
+
+        // One JSON object per line: text pieces, then "done" (or "error").
+        struct Piece: Decodable {
+            let type: String
+            let text: String?
+            let cached: Bool?
+            let message: String?
+        }
+        for try await line in bytes.lines {
+            guard let data = line.data(using: .utf8),
+                  let piece = try? JSONDecoder().decode(Piece.self, from: data)
+            else { continue }
+            switch piece.type {
+            case "text":
+                onText(piece.text ?? "")
+            case "done":
+                return piece.cached ?? false
+            case "error":
+                throw APIError.server(piece.message ?? "Explain failed.")
+            default:
+                continue
+            }
+        }
+        throw APIError.server("The answer stopped before the end. Try again.")
+    }
+
     /// The WebSocket address for live audio: https → wss.
     func listenURL(sessionId: Int) -> URL {
         let url = baseURL.appending(path: "listen/\(sessionId)")
@@ -80,7 +142,7 @@ struct APIClient {
         return try await send(request, okStatus: okStatus)
     }
 
-    private func post(_ path: String, json: [String: String]) async throws -> Data {
+    private func post(_ path: String, json: [String: Any]) async throws -> Data {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = "POST"
         request.timeoutInterval = 10

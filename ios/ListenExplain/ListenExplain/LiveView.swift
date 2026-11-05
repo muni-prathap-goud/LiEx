@@ -5,6 +5,10 @@ struct LiveView: View {
     @AppStorage(SettingsKey.serverURL) private var serverURL = DefaultSettings.serverURL
     @AppStorage(SettingsKey.keepScreenOn) private var keepScreenOn = DefaultSettings.keepScreenOn
 
+    @State private var explaining: LiveLine?
+    @State private var naming: LiveLine?
+    @State private var newName = ""
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -16,7 +20,18 @@ struct LiveView: View {
                     )
                 }
 
-                LinesList(lines: model.lines, isListening: model.phase == .listening)
+                LinesList(
+                    lines: model.lines,
+                    isListening: model.phase == .listening,
+                    names: nameChoices,
+                    onTap: { explaining = $0 },
+                    onStar: { line in Task { await model.toggleStar(line.id) } },
+                    onName: { name, line in Task { await model.setSpeaker(name, for: line.id) } },
+                    onNewName: { line in
+                        newName = ""
+                        naming = line
+                    }
+                )
 
                 if let errorText = model.errorText {
                     Label(errorText, systemImage: "exclamationmark.triangle.fill")
@@ -31,10 +46,31 @@ struct LiveView: View {
             }
             .navigationTitle("Live")
         }
+        .sheet(item: $explaining) { line in
+            ExplainSheet(line: line)
+        }
+        .alert("Who said this?", isPresented: namingShown) {
+            TextField("Name", text: $newName)
+            Button("Save") {
+                if let line = naming {
+                    Task { await model.setSpeaker(newName, for: line.id) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .onChange(of: model.phase) { _, phase in
             // Keep the screen on while listening, if the setting is on.
             UIApplication.shared.isIdleTimerDisabled = keepScreenOn && phase != .idle
         }
+    }
+
+    /// Names to offer in the long-press menu: "Me" first, then names used in this session.
+    private var nameChoices: [String] {
+        ["Me"] + model.speakerNames.filter { $0 != "Me" }
+    }
+
+    private var namingShown: Binding<Bool> {
+        Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })
     }
 
     @ViewBuilder
@@ -110,6 +146,11 @@ private struct RecordingBar: View {
 private struct LinesList: View {
     let lines: [LiveLine]
     let isListening: Bool
+    let names: [String]
+    let onTap: (LiveLine) -> Void
+    let onStar: (LiveLine) -> Void
+    let onName: (String?, LiveLine) -> Void
+    let onNewName: (LiveLine) -> Void
 
     var body: some View {
         if lines.isEmpty {
@@ -125,14 +166,11 @@ private struct LinesList: View {
         } else {
             ScrollViewReader { proxy in
                 List(lines) { line in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        Text(clock(line.start))
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                        Text(line.text)
-                    }
-                    .id(line.id)
+                    LineRow(line: line, onStar: { onStar(line) })
+                        .contentShape(Rectangle())
+                        .onTapGesture { onTap(line) }
+                        .contextMenu { nameMenu(for: line) }
+                        .id(line.id)
                 }
                 .listStyle(.plain)
                 .onChange(of: lines.count) {
@@ -143,6 +181,65 @@ private struct LinesList: View {
                 }
             }
         }
+    }
+}
+
+extension LinesList {
+    /// The long-press menu: pick who said this line.
+    @ViewBuilder
+    func nameMenu(for line: LiveLine) -> some View {
+        Section("Who said this?") {
+            ForEach(names, id: \.self) { name in
+                Button {
+                    onName(name, line)
+                } label: {
+                    if line.speaker == name {
+                        Label(name, systemImage: "checkmark")
+                    } else {
+                        Text(name)
+                    }
+                }
+            }
+            Button("New name…", systemImage: "person.badge.plus") { onNewName(line) }
+            if line.speaker != nil {
+                Button("Remove name", systemImage: "person.slash", role: .destructive) {
+                    onName(nil, line)
+                }
+            }
+        }
+    }
+}
+
+/// One line: time, speaker (if tagged), text, and a star button.
+private struct LineRow: View {
+    let line: LiveLine
+    let onStar: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(clock(line.start))
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                if let speaker = line.speaker {
+                    Text(speaker)
+                        .font(.caption)
+                        .bold()
+                        .foregroundStyle(.tint)
+                }
+                Text(line.text)
+            }
+            Spacer(minLength: 0)
+            Button(action: onStar) {
+                Image(systemName: line.starred ? "star.fill" : "star")
+                    .foregroundStyle(line.starred ? Color.yellow : Color.secondary)
+                    .imageScale(.large)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(line.starred ? "Remove star" : "Star this line")
+        }
+        .padding(.vertical, 2)
     }
 }
 

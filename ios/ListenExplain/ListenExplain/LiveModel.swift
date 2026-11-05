@@ -8,6 +8,30 @@ struct LiveLine: Identifiable, Decodable, Equatable {
     let start: Double
     let end: Double
     let text: String
+    var speaker: String? = nil
+    var starred = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, start, end, text, speaker, starred
+    }
+
+    init(id: Int, start: Double, end: Double, text: String) {
+        self.id = id
+        self.start = start
+        self.end = end
+        self.text = text
+    }
+
+    /// Live "line" frames have no speaker or star. GET /sessions/{id} has both.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        start = try c.decode(Double.self, forKey: .start)
+        end = try c.decode(Double.self, forKey: .end)
+        text = try c.decode(String.self, forKey: .text)
+        speaker = try c.decodeIfPresent(String.self, forKey: .speaker)
+        starred = try c.decodeIfPresent(Bool.self, forKey: .starred) ?? false
+    }
 }
 
 enum LiveError: LocalizedError {
@@ -205,6 +229,45 @@ final class LiveModel {
         let known = Set(lines.map(\.id))
         let missing = saved.filter { !known.contains($0.id) }
         lines = (lines + missing).sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+
+    // MARK: - Star and speaker
+
+    /// Names used in this session, in the order they were first used.
+    var speakerNames: [String] {
+        var names: [String] = []
+        for line in lines {
+            if let name = line.speaker, !names.contains(name) { names.append(name) }
+        }
+        return names
+    }
+
+    /// Star or un-star a line. The screen changes at once; if saving fails, it changes back.
+    func toggleStar(_ lineId: Int) async {
+        guard let api, let i = lines.firstIndex(where: { $0.id == lineId }) else { return }
+        let starred = !lines[i].starred
+        lines[i].starred = starred
+        do {
+            try await api.setStar(lineId: lineId, starred: starred)
+        } catch {
+            if let i = lines.firstIndex(where: { $0.id == lineId }) { lines[i].starred = !starred }
+            errorText = "Could not save the star. " + error.localizedDescription
+        }
+    }
+
+    /// Tag who said a line. nil removes the tag.
+    func setSpeaker(_ name: String?, for lineId: Int) async {
+        guard let api, let i = lines.firstIndex(where: { $0.id == lineId }) else { return }
+        let clean = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let new = (clean?.isEmpty ?? true) ? nil : clean
+        let old = lines[i].speaker
+        lines[i].speaker = new
+        do {
+            try await api.setSpeaker(lineId: lineId, speaker: new)
+        } catch {
+            if let i = lines.firstIndex(where: { $0.id == lineId }) { lines[i].speaker = old }
+            errorText = "Could not save the name. " + error.localizedDescription
+        }
     }
 
     // MARK: - Phone calls
