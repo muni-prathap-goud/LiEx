@@ -1,7 +1,7 @@
-"""End-of-session work: make the summary and save it.
+"""End-of-session work: make the word list and the summary, and save them.
 
 Used by POST /sessions/{id}/stop (in the background) and later by the MCP tool.
-We never print the lines or the summary.
+We never print the lines, the words or the summary.
 """
 
 import threading
@@ -35,9 +35,29 @@ def create_summary(conn: psycopg.Connection, session_id: int) -> str:
     return summary
 
 
+def create_words(conn: psycopg.Connection, session_id: int) -> list[dict]:
+    """Find words and phrases to learn, save them, and return them.
+
+    Old words of this session are replaced. Raises llm.LLMError if Ollama fails.
+    """
+    rows = db.get_lines(conn, session_id)
+    # Only the text, no speaker names: names are not words to learn.
+    words = llm.extract_words([row["text"] for row in rows]) if rows else []
+    db.replace_words(conn, session_id, words)
+    return words
+
+
+def finish_session(conn: psycopg.Connection, session_id: int) -> None:
+    """Words first, then the summary. The summary is saved last, so a saved
+    summary means both are done. If anything fails, POST /stop does both again.
+    """
+    create_words(conn, session_id)
+    create_summary(conn, session_id)
+
+
 # ---------- Background jobs ----------
 # The state is kept in memory. After a server restart it is gone, which is fine:
-# the phone can ask again with POST /stop, and a saved summary is never lost.
+# the phone can ask again with POST /stop, and saved work is never lost.
 
 
 @dataclass
@@ -66,15 +86,15 @@ def try_mark_working(session_id: int) -> bool:
 
 
 def run_job(db_url: str, session_id: int) -> None:
-    """Make the summary in the background. Call try_mark_working first."""
+    """Make the words and the summary in the background. Call try_mark_working first."""
     try:
         with db.connect(db_url) as conn:
-            create_summary(conn, session_id)
+            finish_session(conn, session_id)
     except llm.LLMError as error:
         _finish(session_id, JobState("failed", str(error)))
     except psycopg.Error:
         _finish(
-            session_id, JobState("failed", "Could not save the summary in Postgres.")
+            session_id, JobState("failed", "Could not save the results in Postgres.")
         )
     except Exception:  # noqa: BLE001 - any other error must not leave "working" forever
         _finish(

@@ -530,7 +530,22 @@ def fake_summarize(monkeypatch):
     return calls
 
 
-def test_stop_ends_session_and_makes_summary(client, conn, fake_summarize):
+@pytest.fixture
+def fake_words(monkeypatch):
+    """Replace Ollama for the word list. Remember each call."""
+    calls = []
+
+    def fake(lines, client=None):
+        calls.append(lines)
+        return [
+            {"phrase": "circle back", "meaning": "Talk again later.", "example": None}
+        ]
+
+    monkeypatch.setattr(llm, "extract_words", fake)
+    return calls
+
+
+def test_stop_ends_session_and_makes_summary(client, conn, fake_summarize, fake_words):
     session_id = db.create_session(conn, "Sync")
     first = db.add_line(conn, session_id, 0.0, 2.0, "We ship on Friday.")
     db.add_line(conn, session_id, 2.0, 4.0, "Anna writes the notes.")
@@ -555,7 +570,7 @@ def test_stop_ends_session_and_makes_summary(client, conn, fake_summarize):
     assert detail["summary_error"] is None
 
 
-def test_stop_again_does_not_redo_summary(client, conn, fake_summarize):
+def test_stop_again_does_not_redo_summary(client, conn, fake_summarize, fake_words):
     session_id = db.create_session(conn)
     db.add_line(conn, session_id, 0.0, 2.0, "Hello there.")
     client.post(f"/sessions/{session_id}/stop")
@@ -566,13 +581,15 @@ def test_stop_again_does_not_redo_summary(client, conn, fake_summarize):
     assert len(fake_summarize) == 1
 
 
-def test_stop_empty_session_needs_no_ollama(client, conn, fake_summarize):
+def test_stop_empty_session_needs_no_ollama(client, conn, fake_summarize, fake_words):
     session_id = db.create_session(conn)
     client.post(f"/sessions/{session_id}/stop")
 
     detail = client.get(f"/sessions/{session_id}").json()
     assert detail["summary"] == "No one spoke in this session."
+    assert detail["words"] == []
     assert fake_summarize == []
+    assert fake_words == []
 
 
 def test_stop_missing_session(client):
@@ -581,7 +598,7 @@ def test_stop_missing_session(client):
     assert response.json()["detail"] == "Session 999 not found."
 
 
-def test_stop_summary_fails_then_try_again(client, conn, monkeypatch):
+def test_stop_summary_fails_then_try_again(client, conn, monkeypatch, fake_words):
     session_id = db.create_session(conn)
     db.add_line(conn, session_id, 0.0, 2.0, "Hello there.")
 
@@ -608,3 +625,45 @@ def test_session_without_stop_has_no_summary(client, conn):
     session_id = db.create_session(conn)
     detail = client.get(f"/sessions/{session_id}").json()
     assert detail["summary_status"] == "none"
+
+
+def test_stop_saves_words_without_speaker_names(
+    client, conn, fake_summarize, fake_words
+):
+    session_id = db.create_session(conn)
+    line = db.add_line(conn, session_id, 0.0, 2.0, "Let's circle back on Friday.")
+    db.set_speaker(conn, line, "John")
+
+    client.post(f"/sessions/{session_id}/stop")
+
+    assert fake_words == [["Let's circle back on Friday."]]
+    detail = client.get(f"/sessions/{session_id}").json()
+    assert detail["words"] == [
+        {"phrase": "circle back", "meaning": "Talk again later.", "example": None}
+    ]
+
+
+def test_stop_words_fail_then_try_again(client, conn, monkeypatch, fake_summarize):
+    session_id = db.create_session(conn)
+    db.add_line(conn, session_id, 0.0, 2.0, "Let's circle back.")
+
+    def bad_json(lines, client=None):
+        raise llm.LLMError("Ollama gave a word list that is not valid JSON, two times.")
+
+    monkeypatch.setattr(llm, "extract_words", bad_json)
+    client.post(f"/sessions/{session_id}/stop")
+
+    detail = client.get(f"/sessions/{session_id}").json()
+    assert detail["summary_status"] == "failed"
+    assert "not valid JSON" in detail["summary_error"]
+    assert detail["summary"] is None  # saved last, so "done" means both are ready
+    assert fake_summarize == []
+
+    good = [{"phrase": "circle back", "meaning": "Talk later.", "example": "Ok."}]
+    monkeypatch.setattr(llm, "extract_words", lambda lines, client=None: good)
+    client.post(f"/sessions/{session_id}/stop")
+    client.post(f"/sessions/{session_id}/stop")
+
+    detail = client.get(f"/sessions/{session_id}").json()
+    assert detail["summary_status"] == "done"
+    assert len(detail["words"]) == 1

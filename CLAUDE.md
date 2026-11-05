@@ -225,7 +225,14 @@ The full prompt text is in `prompts.py`. Main ideas:
 
 **Extract words**
 
-Return JSON only: `[{"phrase": "...", "meaning": "...", "example": "..."}]` for idioms, slang and less common words that appeared in this session. Max 15. Validate the JSON and retry once if it is invalid.
+The full prompt text is in `prompts.py`. Main ideas:
+
+- Ollama runs in **JSON mode** (`"format": "json"`) at temperature 0. Shape: `{"words": [{"phrase": "...", "meaning": "...", "example": "..."}]}`. If the JSON is bad, ask once more; then fail with a clear message.
+- Only real idioms, slang, phrasal verbs and less common words. Not parts of sentences, not easy words, not names, not filler. Skip text that does not make sense (Whisper mistakes).
+- Checks in code: a phrase must really appear in the meeting (each word's first 4 letters, so "touched base" matches "touch base"), at most 5 words, no repeats, max `WORDS_MAX` (15).
+- Long meetings use the same ~1500-word chunks as the summary.
+- Speaker names are not sent (names are not words to learn).
+- On Stop, words are made **first** and the summary **last**. A saved summary means both are done. Making words again replaces the old words of that session.
 
 ## MCP tools (`mcp_server.py`)
 

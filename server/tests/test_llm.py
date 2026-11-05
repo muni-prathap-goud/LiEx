@@ -16,6 +16,7 @@ from app.prompts import (
     build_combine_prompt,
     build_explain_prompt,
     build_summary_prompt,
+    build_words_prompt,
 )
 
 
@@ -292,3 +293,125 @@ def test_summarize_one_call_per_chunk_then_combine(monkeypatch):
     assert "Part 3:\nsummary 3" in prompts[3]
     assert "- Budget is fine." in prompts[3]
     assert answer == "summary 4"
+
+
+# ---------- Words ----------
+
+
+def test_words_prompt_asks_for_json():
+    prompt = build_words_prompt("Let's touch base.", 15)
+    assert (
+        '{"words": [{"phrase": "...", "meaning": "...", "example": "..."}]}' in prompt
+    )
+    assert "At most 15 items" in prompt
+    assert "Let's touch base." in prompt
+
+
+def test_parse_words_object_and_list():
+    item = {"phrase": "touch base", "meaning": "Talk briefly.", "example": "Hi."}
+    assert llm.parse_words(json.dumps({"words": [item]})) == [item]
+    assert llm.parse_words(json.dumps([item])) == [item]
+
+
+def test_parse_words_skips_incomplete_items():
+    answer = json.dumps(
+        {
+            "words": [
+                {"phrase": "x"},
+                "bad",
+                {"phrase": " ok ", "meaning": " fine ", "example": ""},
+            ]
+        }
+    )
+    assert llm.parse_words(answer) == [
+        {"phrase": "ok", "meaning": "fine", "example": None}
+    ]
+
+
+def test_parse_words_bad_shape():
+    with pytest.raises(ValueError):
+        llm.parse_words("not json")
+    with pytest.raises(ValueError):
+        llm.parse_words('{"answer": "none"}')
+
+
+def words_client(answers: list[str], sent: list[dict]) -> httpx.Client:
+    """A fake Ollama that gives these answers, one per call."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"response": answers[len(sent) - 1]})
+
+    return fake_client(handler)
+
+
+def test_extract_words_keeps_only_said_words_and_no_repeats():
+    answer = json.dumps(
+        {
+            "words": [
+                {"phrase": "touch base", "meaning": "Talk briefly.", "example": "a"},
+                {"phrase": "Touch base", "meaning": "Again.", "example": "b"},
+                {"phrase": "circle back", "meaning": "Made up.", "example": "c"},
+                {"phrase": "ballpark", "meaning": "A rough number.", "example": "d"},
+            ]
+        }
+    )
+    sent: list[dict] = []
+    lines = ["We touched base on Monday.", "Give me a ballpark figure."]
+
+    words = llm.extract_words(lines, client=words_client([answer], sent))
+
+    assert [w["phrase"] for w in words] == ["touch base", "ballpark"]
+    assert sent[0]["format"] == "json"
+    assert sent[0]["options"]["temperature"] == 0.0
+
+
+def test_extract_words_tries_again_once_on_bad_json():
+    good = json.dumps(
+        {"words": [{"phrase": "ballpark", "meaning": "Rough.", "example": "x"}]}
+    )
+    sent: list[dict] = []
+    words = llm.extract_words(
+        ["A ballpark number."], client=words_client(["oops", good], sent)
+    )
+    assert len(sent) == 2
+    assert words[0]["phrase"] == "ballpark"
+
+
+def test_extract_words_gives_up_after_two_bad_answers():
+    sent: list[dict] = []
+    with pytest.raises(llm.LLMError, match="not valid JSON"):
+        llm.extract_words(
+            ["A ballpark number."], client=words_client(["oops", "{"], sent)
+        )
+    assert len(sent) == 2
+
+
+def test_extract_words_max(monkeypatch):
+    monkeypatch.setattr(llm, "settings", replace(llm.settings, words_max=2))
+    items = [
+        {"phrase": w, "meaning": "m", "example": None}
+        for w in ("alpha", "bravo", "charlie")
+    ]
+    sent: list[dict] = []
+    words = llm.extract_words(
+        ["alpha bravo charlie"],
+        client=words_client([json.dumps({"words": items})], sent),
+    )
+    assert [w["phrase"] for w in words] == ["alpha", "bravo"]
+
+
+def test_extract_words_drops_long_phrases():
+    items = [
+        {"phrase": "unlocked and then after time with the locked one", "meaning": "m"},
+        {"phrase": "as of now", "meaning": "At this time."},
+    ]
+    sent: list[dict] = []
+    lines = [
+        "First the unlocked and then after time with the locked one.",
+        "As of now.",
+    ]
+    words = llm.extract_words(
+        lines, client=words_client([json.dumps({"words": items})], sent)
+    )
+    assert [w["phrase"] for w in words] == ["as of now"]

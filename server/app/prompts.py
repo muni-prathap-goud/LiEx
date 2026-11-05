@@ -133,6 +133,39 @@ def build_combine_prompt(chunk_summaries: list[str], starred_lines: list[str]) -
     )
 
 
+# ---------- Words ----------
+# Ollama runs in JSON mode for this prompt, so the answer is always JSON.
+
+WORDS_PROMPT = """You help a non-native English speaker learn English from a meeting.
+Find idioms, slang, phrasal verbs and less common words in the text below.
+Only pick real English phrases that a dictionary has, like "circle back" or "ballpark".
+Do not pick parts of sentences. A phrase has at most 5 words.
+Skip names, easy everyday words (like "really good" or "right now"),
+and filler words like "um", "like" or "you know".
+If a part of the text does not make sense, skip it.
+It is fine to find nothing.
+
+For each one, give:
+- phrase: the words as they were said in the text
+- meaning: a plain meaning in simple English, in one short sentence
+- example: one short new sentence that uses the phrase
+
+At most {max_items} items. If there are none, give an empty list.
+Return JSON only, in this shape:
+{{"words": [{{"phrase": "...", "meaning": "...", "example": "..."}}]}}
+
+Text:
+\"\"\"
+{text}
+\"\"\"
+"""
+
+
+def build_words_prompt(text: str, max_items: int) -> str:
+    """Find words and phrases to learn in one part of the meeting."""
+    return WORDS_PROMPT.format(text=text.strip(), max_items=max_items)
+
+
 def build_explain_prompt(text: str, context_lines: list[str]) -> str:
     """Fill the Explain prompt with the sentence and the lines before it."""
     context = " ".join(line.strip() for line in context_lines) or "(none)"

@@ -14,6 +14,7 @@ from app.prompts import (
     build_combine_prompt,
     build_explain_prompt,
     build_summary_prompt,
+    build_words_prompt,
 )
 
 # Low temperature = calmer, more steady answers.
@@ -43,9 +44,15 @@ def _not_running_message() -> str:
 
 
 def generate(
-    prompt: str, client: httpx.Client | None = None, temperature: float = TEMPERATURE
+    prompt: str,
+    client: httpx.Client | None = None,
+    temperature: float = TEMPERATURE,
+    json_mode: bool = False,
 ) -> str:
-    """Send one prompt to Ollama and return the answer text."""
+    """Send one prompt to Ollama and return the answer text.
+
+    json_mode: Ollama must answer with valid JSON.
+    """
     client = client or _make_client()
     body = {
         "model": settings.ollama_model,
@@ -54,6 +61,8 @@ def generate(
         "keep_alive": settings.ollama_keep_alive,
         "options": {"temperature": temperature},
     }
+    if json_mode:
+        body["format"] = "json"
     try:
         response = client.post("/api/generate", json=body)
     except httpx.ConnectError as error:
@@ -166,6 +175,82 @@ def summarize(
     ]
     prompt = build_combine_prompt(small, starred_lines)
     return generate(prompt, client, SUMMARY_TEMPERATURE)
+
+
+# ---------- Words ----------
+
+
+def _stem(word: str) -> str:
+    """The first 4 letters, so "circling" and "circle" match."""
+    return "".join(c for c in word.lower() if c.isalnum())[:4]
+
+
+def _was_said(phrase: str, text_stems: set[str]) -> bool:
+    """True if every real word of the phrase (3+ letters) is in the meeting text.
+
+    This drops words the model made up, but allows small changes like
+    "touched base" for "touch base".
+    """
+    words = [w for w in phrase.split() if len(_stem(w)) >= 3]
+    return bool(words) and all(_stem(w) in text_stems for w in words)
+
+
+# Longer "phrases" are parts of sentences, not idioms.
+MAX_PHRASE_WORDS = 5
+
+
+def parse_words(answer: str) -> list[dict]:
+    """Read the JSON answer. Raise ValueError if the shape is wrong.
+
+    Accepts {"words": [...]} or a plain list. Items without a phrase or a
+    meaning are skipped.
+    """
+    data = json.loads(answer)
+    items = data.get("words") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        raise ValueError("No list of words in the answer.")  # noqa: TRY004 - same as bad JSON
+    words = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        phrase = str(item.get("phrase") or "").strip()
+        meaning = str(item.get("meaning") or "").strip()
+        example = str(item.get("example") or "").strip() or None
+        if phrase and meaning:
+            words.append({"phrase": phrase, "meaning": meaning, "example": example})
+    return words
+
+
+def _words_for_chunk(chunk: str, client: httpx.Client) -> list[dict]:
+    """Ask once. If the JSON is bad, ask one more time."""
+    prompt = build_words_prompt(chunk, settings.words_max)
+    for _ in range(2):
+        answer = generate(prompt, client, SUMMARY_TEMPERATURE, json_mode=True)
+        try:
+            return parse_words(answer)
+        except ValueError:  # json.JSONDecodeError is a ValueError too
+            continue
+    raise LLMError("Ollama gave a word list that is not valid JSON, two times.")
+
+
+def extract_words(lines: list[str], client: httpx.Client | None = None) -> list[dict]:
+    """Find words and phrases to learn. At most WORDS_MAX, no repeats.
+
+    Long meetings are done in chunks, like the summary.
+    """
+    client = client or _make_client()
+    text_stems = {_stem(w) for line in lines for w in line.split()}
+    found: list[dict] = []
+    seen: set[str] = set()
+    for chunk in split_into_chunks(lines, settings.summary_chunk_words):
+        for word in _words_for_chunk(chunk, client):
+            key = word["phrase"].lower()
+            too_long = len(word["phrase"].split()) > MAX_PHRASE_WORDS
+            if key in seen or too_long or not _was_said(word["phrase"], text_stems):
+                continue
+            seen.add(key)
+            found.append(word)
+    return found[: settings.words_max]
 
 
 def warm_up(client: httpx.Client | None = None) -> None:

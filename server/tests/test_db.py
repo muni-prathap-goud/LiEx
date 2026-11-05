@@ -111,3 +111,33 @@ def test_save_summary(conn):
     session_id = db.create_session(conn)
     db.save_summary(conn, session_id, "- We ship on Friday.")
     assert db.get_session(conn, session_id)["summary"] == "- We ship on Friday."
+
+
+def test_replace_words_removes_old_ones(conn):
+    session_id = db.create_session(conn)
+    other = db.create_session(conn)
+    db.replace_words(
+        conn, other, [{"phrase": "keep me", "meaning": "x", "example": None}]
+    )
+    db.replace_words(
+        conn, session_id, [{"phrase": "old", "meaning": "x", "example": None}]
+    )
+
+    db.replace_words(
+        conn,
+        session_id,
+        [
+            {
+                "phrase": "touch base",
+                "meaning": "Talk briefly.",
+                "example": "Let's touch base.",
+            },
+            {"phrase": "ballpark", "meaning": "A rough number.", "example": None},
+        ],
+    )
+
+    assert [w["phrase"] for w in db.get_words(conn, session_id)] == [
+        "touch base",
+        "ballpark",
+    ]
+    assert [w["phrase"] for w in db.get_words(conn, other)] == ["keep me"]

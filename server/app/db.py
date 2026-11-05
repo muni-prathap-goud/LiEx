@@ -249,6 +249,20 @@ def get_words(conn: psycopg.Connection, session_id: int) -> list[Row]:
     ).fetchall()
 
 
+def replace_words(conn: psycopg.Connection, session_id: int, words: list[dict]) -> None:
+    """Save the words of a session. Old words of this session are removed first,
+    so making the list again does not save words twice.
+    """
+    with conn.transaction():
+        conn.execute("DELETE FROM words WHERE session_id = %s", (session_id,))
+        for w in words:
+            conn.execute(
+                "INSERT INTO words (session_id, phrase, meaning, example)"
+                " VALUES (%s, %s, %s, %s)",
+                (session_id, w["phrase"], w["meaning"], w.get("example")),
+            )
+
+
 def list_words(
     conn: psycopg.Connection, since: date | None = None, limit: int = 100
 ) -> list[Row]:
