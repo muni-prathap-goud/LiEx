@@ -10,7 +10,7 @@ import psycopg
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from app import api, db, stt
+from app import api, db, mcp_server, stt
 from app.config import SERVER_DIR, settings
 
 
@@ -23,11 +23,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except psycopg.OperationalError as error:
         raise RuntimeError(api.DB_DOWN_MESSAGE) from error
     stt.get_model()  # load Whisper once, now, not on the first request
-    yield
+    async with mcp_server.server.session_manager.run():  # the /mcp endpoint
+        yield
 
+
+# Build the /mcp endpoint first: this also makes its session manager.
+mcp_app = mcp_server.http_app()
 
 app = FastAPI(title="Listen and Explain", lifespan=lifespan)
 app.include_router(api.router)
+# MCP tools for AI apps on this Mac or the tailnet: http://127.0.0.1:8765/mcp
+app.router.routes.extend(mcp_app.routes)
 
 # Browser test page (Phase 2): http://127.0.0.1:8765/test/
 app.mount(

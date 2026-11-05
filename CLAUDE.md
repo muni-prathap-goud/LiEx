@@ -244,7 +244,12 @@ The full prompt text is in `prompts.py`. Main ideas:
 | `search_sessions` | `query`, optional `limit` | Matching lines with session title and time (Postgres full-text search) |
 | `list_words` | optional `since` (date), `limit` | Saved words and phrases |
 
-Tools are read-only except `summarize_session`, which writes the summary. No delete tool for now.
+Tools are read-only except `summarize_session`, which writes the summary (and the word list, same job as Stop). No delete tool for now.
+
+- Runs **inside the main server** at `http://127.0.0.1:8765/mcp` (same port, same Tailscale address, same launchd service). Stateless, JSON answers.
+- Tools run in a thread, so a slow Ollama call never stops live listening.
+- Host check (stops DNS-rebinding attacks): only localhost and the names in `MCP_ALLOWED_HOSTS` (the Mac's Tailscale name) may call it.
+- **Local MCP apps only** (MCP Inspector, LM Studio). Not Claude Desktop or any cloud AI app: the tools return meeting text, and that would leave the Mac.
 
 ## Build phases
 
@@ -287,7 +292,7 @@ Finish each phase, test it, and wait for me before starting the next.
 ### Phase 4: MCP server, summaries and words
 
 - `POST /sessions/{id}/stop` creates the **chunked** summary and the word list.
-- MCP server with the five tools, tested with MCP Inspector and with Claude Desktop pointed at the local server.
+- MCP server with the five tools, tested with MCP Inspector. For real use, a local MCP app (LM Studio). No cloud AI apps (decision #15).
 - **Done when:** I can ask "what did they say about Friday?" and get the right lines back, and I can get a good summary of a 45-minute meeting.
 
 ### Phase 5: polish
@@ -361,6 +366,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 12 | Explanation format | Keep Ollama's Markdown (`**bold**` labels). Do not strip it. The iPhone app and the browser page show it as bold. | Bold labels (Meaning, Tricky words, Example) are easier to read in a meeting. SwiftUI shows Markdown with one line of code. |
 | 13 | Live line quality | Hold short/cut-off lines and re-run Whisper on the joined audio. Give Whisper context + a word list. Drop made-up noise text. | First real test (2026-11-03) showed sentences cut into pieces, made-up text on noise ("Thanks for watching!"), and wrong names ("Pria" for Priya). |
 | 14 | Explain speed | Stream the answer (`/explain/stream`). Load the model when a live session opens, and ping Ollama while listening so it stays loaded. After Stop, the normal `OLLAMA_KEEP_ALIVE` (5 min) applies. | Measured on the M4: the model writes ~21 word-pieces/s, so a full answer takes 4–6 s, plus ~4 s to load a cold model. With streaming + warm-up, the first words show in 0.1–0.7 s. |
+| 15 | MCP client | Local apps only (MCP Inspector, LM Studio). Not Claude Desktop. | The tools return meeting text. A cloud AI app would send it off the Mac. Decided 2026-11-05. |
 
 ## Non-negotiables (please re-read before every change)
 
