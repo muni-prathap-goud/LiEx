@@ -52,6 +52,7 @@ class Settings:
     summary_chunk_words: int
     words_max: int
     mcp_allowed_hosts: str
+    log_dir: Path
     vad_min_silence_ms: int
     vad_min_speech_ms: int
     max_chunk_sec: float
@@ -83,6 +84,9 @@ def load_settings() -> Settings:
         summary_chunk_words=_get_int("SUMMARY_CHUNK_WORDS", 1500),
         words_max=_get_int("WORDS_MAX", 15),
         mcp_allowed_hosts=_get_str("MCP_ALLOWED_HOSTS", ""),
+        log_dir=Path(
+            _get_str("LOG_DIR", str(Path.home() / "Library" / "Logs" / "ListenExplain"))
+        ).expanduser(),
         vad_min_silence_ms=_get_int("VAD_MIN_SILENCE_MS", 300),
         vad_min_speech_ms=_get_int("VAD_MIN_SPEECH_MS", 250),
         max_chunk_sec=_get_float("MAX_CHUNK_SEC", 10.0),

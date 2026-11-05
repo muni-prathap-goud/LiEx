@@ -86,7 +86,8 @@ listen-and-explain/
 │  └─ .env.example
 ├─ ios/ListenExplain/     Xcode project (SwiftUI)
 └─ ops/
-   └─ com.muni.listenexplain.plist   launchd service
+   ├─ com.muni.listenexplain.plist   launchd service (python -m app.main)
+   └─ README.md                       install, restart, logs
 ```
 
 ## Database
@@ -337,7 +338,8 @@ createdb -O listen listen_test
 
 cd server && python3.11 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app.main:app --host 127.0.0.1 --port 8765
+uvicorn app.main:app --host 127.0.0.1 --port 8765   # while coding
+# normal use: the launchd service runs `python -m app.main` (see ops/README.md)
 tailscale serve --bg 8765        # phone reaches it at https://<mac-name>.<tailnet>.ts.net
 ```
 

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Runs the Listen and Explain server when I log in, and starts it again if it stops.
+  Host, port and log folder come from server/.env.
+  Install, restart and remove: see ops/README.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.muni.listenexplain</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/muniprathapmurari/Projects/listen-and-explain/server/.venv/bin/python</string>
+    <string>-m</string>
+    <string>app.main</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/muniprathapmurari/Projects/listen-and-explain/server</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/bin:/bin</string>
+  </dict>
+
+  <!-- Start at login. If it stops for any reason, start it again. -->
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <!-- Wait 10 s between starts. Gives Postgres and Ollama time to start after boot. -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <!-- Only for crashes before logging starts. Normal logs go to server.log. -->
+  <key>StandardOutPath</key>
+  <string>/Users/muniprathapmurari/Library/Logs/ListenExplain/launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/muniprathapmurari/Library/Logs/ListenExplain/launchd.log</string>
+</dict>
+</plist>
