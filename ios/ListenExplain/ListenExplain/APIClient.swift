@@ -57,6 +57,12 @@ struct APIClient {
         return try JSONDecoder().decode(Answer.self, from: data).id
     }
 
+    /// End the session. The Mac makes the summary and the words in the background.
+    /// Safe to call again: after a failure, it tries again.
+    func stopSession(id: Int) async throws {
+        _ = try await post("sessions/\(id)/stop", json: [:])
+    }
+
     /// All saved lines of a session (used after a reconnect, to fill any gap).
     func lines(sessionId: Int) async throws -> [LiveLine] {
         struct Answer: Decodable { let lines: [LiveLine] }

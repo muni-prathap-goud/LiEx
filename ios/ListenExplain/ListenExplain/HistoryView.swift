@@ -93,12 +93,7 @@ struct SessionDetailView: View {
 
             if let detail {
                 Section("Summary") {
-                    if let summary = detail.summary, !summary.isEmpty {
-                        Text(markdown(summary))
-                    } else {
-                        Text("No summary yet. Summaries come in Phase 4.")
-                            .foregroundStyle(.secondary)
-                    }
+                    summarySection(detail)
                 }
 
                 let starred = lines.filter(\.starred)
@@ -117,8 +112,12 @@ struct SessionDetailView: View {
 
                 Section("Words") {
                     if detail.words.isEmpty {
-                        Text("No words yet. Words come in Phase 4.")
-                            .foregroundStyle(.secondary)
+                        Text(
+                            detail.summaryStatus == "done"
+                                ? "No new words in this session."
+                                : "Words come with the summary."
+                        )
+                        .foregroundStyle(.secondary)
                     }
                     ForEach(detail.words, id: \.self) { word in
                         WordRow(phrase: word.phrase, meaning: word.meaning, example: word.example)
@@ -133,8 +132,56 @@ struct SessionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
         .task { await load() }
+        .task(id: detail?.summaryStatus) { await waitForSummary() }
         .sheet(item: $explaining) { line in
             ExplainSheet(line: line)
+        }
+    }
+
+    @ViewBuilder
+    private func summarySection(_ detail: SessionDetail) -> some View {
+        switch detail.summaryStatus {
+        case "done":
+            Text(markdown(detail.summary ?? ""))
+                .textSelection(.enabled)
+        case "working":
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Making the summary and the words. This can take 1 to 2 minutes.")
+                    .foregroundStyle(.secondary)
+            }
+        case "failed":
+            Label(
+                detail.summaryError ?? "Could not make the summary.",
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .foregroundStyle(.red)
+            Button("Try again") { Task { await makeSummary() } }
+        default:
+            Text("This session has no summary yet.")
+                .foregroundStyle(.secondary)
+            if !lines.isEmpty {
+                Button("Make summary") { Task { await makeSummary() } }
+            }
+        }
+    }
+
+    /// While the Mac is working, check again every 3 seconds.
+    /// The task stops by itself when you leave this screen.
+    private func waitForSummary() async {
+        while detail?.summaryStatus == "working" {
+            try? await Task.sleep(for: .seconds(3))
+            if Task.isCancelled { return }
+            await load()
+        }
+    }
+
+    private func makeSummary() async {
+        do {
+            try await APIClient(serverURL: serverURL).stopSession(id: sessionId)
+            await load()
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 

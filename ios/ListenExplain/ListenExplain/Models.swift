@@ -26,12 +26,17 @@ struct SessionDetail: Decodable {
     let title: String?
     let startedAt: Date
     let summary: String?
+    /// "none", "working", "done" or "failed".
+    let summaryStatus: String
+    let summaryError: String?
     let lines: [LiveLine]
     let words: [Word]
 
     enum CodingKeys: String, CodingKey {
         case id, title, summary, lines, words
         case startedAt = "started_at"
+        case summaryStatus = "summary_status"
+        case summaryError = "summary_error"
     }
 
     var displayTitle: String { title ?? "Session \(id)" }

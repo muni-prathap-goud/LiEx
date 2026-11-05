@@ -62,6 +62,8 @@ final class LiveModel {
     var errorText: String?
     /// A session that did not end with Stop (the app crashed or was closed).
     private(set) var unfinished: OpenSession? = OpenSessionStore.load()
+    /// The session that just ended. The Live tab links to its summary.
+    private(set) var lastSessionId: Int?
 
     private let capture = AudioCapture()
     private let sender = FrameSender()
@@ -86,16 +88,28 @@ final class LiveModel {
         await begin(serverURL: saved.serverURL, resuming: saved)
     }
 
-    /// "End it": forget the open session. Its lines stay saved on the Mac.
+    /// "End it": forget the open session. Its lines stay saved on the Mac,
+    /// and the Mac makes its summary.
     func forgetUnfinished() {
+        if let saved = unfinished, let api = try? APIClient(serverURL: saved.serverURL) {
+            endOnServer(api: api, sessionId: saved.sessionId)
+        }
         OpenSessionStore.clear()
         unfinished = nil
+    }
+
+    /// Tell the Mac the session is over, so it makes the summary and the words.
+    /// If this fails, the session screen has a "Make summary" button.
+    private func endOnServer(api: APIClient, sessionId: Int) {
+        lastSessionId = sessionId
+        Task { try? await api.stopSession(id: sessionId) }
     }
 
     private func begin(serverURL: String, resuming saved: OpenSession?) async {
         phase = .starting
         errorText = nil
         notice = nil
+        lastSessionId = nil
         do {
             guard await AVAudioApplication.requestRecordPermission() else {
                 throw LiveError.micNotAllowed
@@ -150,7 +164,7 @@ final class LiveModel {
         // The server closes the connection when it is done. Wait at most 30 s.
         stopTimeout = Task {
             try? await Task.sleep(for: .seconds(30))
-            if phase == .stopping { closeSocket() }
+            if phase == .stopping { finish() }
         }
     }
 
@@ -166,6 +180,7 @@ final class LiveModel {
             unfinished = OpenSessionStore.load()
         } else {
             OpenSessionStore.clear()
+            if let api, let sessionId { endOnServer(api: api, sessionId: sessionId) }
         }
     }
 

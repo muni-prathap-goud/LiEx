@@ -26,6 +26,8 @@ struct LiveView: View {
                         onContinue: { Task { await model.resume() } },
                         onEnd: { model.forgetUnfinished() }
                     )
+                } else if model.phase == .idle, let id = model.lastSessionId {
+                    SavedCard(sessionId: id)
                 }
 
                 LinesList(
@@ -141,6 +143,34 @@ private struct ResumeCard: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+        .padding()
+    }
+}
+
+/// Shown after Stop. The Mac makes the summary in the background.
+private struct SavedCard: View {
+    let sessionId: Int
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title2)
+                .foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Session saved").font(.headline)
+                Text("The Mac is making the summary and the words.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            NavigationLink("See summary") {
+                SessionDetailView(sessionId: sessionId)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
         .padding()
     }
 }
