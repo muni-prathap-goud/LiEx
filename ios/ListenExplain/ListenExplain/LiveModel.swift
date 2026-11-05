@@ -3,7 +3,7 @@ import Foundation
 import Observation
 
 /// One line of text from the server.
-struct LiveLine: Identifiable, Decodable, Equatable {
+struct LiveLine: Identifiable, Codable, Equatable {
     let id: Int
     let start: Double
     let end: Double
@@ -60,6 +60,8 @@ final class LiveModel {
     /// A short note under the Recording bar: reconnecting, paused by a call, and so on.
     private(set) var notice: String?
     var errorText: String?
+    /// A session that did not end with Stop (the app crashed or was closed).
+    private(set) var unfinished: OpenSession? = OpenSessionStore.load()
 
     private let capture = AudioCapture()
     private let sender = FrameSender()
@@ -71,8 +73,26 @@ final class LiveModel {
 
     // MARK: - Listen
 
+    /// Start a new session.
     func start(serverURL: String) async {
         guard phase == .idle else { return }
+        forgetUnfinished()
+        await begin(serverURL: serverURL, resuming: nil)
+    }
+
+    /// Continue the session that did not end with Stop. Same session, same lines.
+    func resume() async {
+        guard phase == .idle, let saved = unfinished else { return }
+        await begin(serverURL: saved.serverURL, resuming: saved)
+    }
+
+    /// "End it": forget the open session. Its lines stay saved on the Mac.
+    func forgetUnfinished() {
+        OpenSessionStore.clear()
+        unfinished = nil
+    }
+
+    private func begin(serverURL: String, resuming saved: OpenSession?) async {
         phase = .starting
         errorText = nil
         notice = nil
@@ -81,11 +101,18 @@ final class LiveModel {
                 throw LiveError.micNotAllowed
             }
             let api = try APIClient(serverURL: serverURL)
-            let title = "iPhone " + Date().formatted(date: .abbreviated, time: .shortened)
-            let id = try await api.startSession(title: title)
+            let id: Int
+            if let saved {
+                // Load the lines from the Mac: it has every line, also ones the phone missed.
+                id = saved.sessionId
+                lines = try await api.lines(sessionId: id)
+            } else {
+                let title = "iPhone " + Date().formatted(date: .abbreviated, time: .shortened)
+                id = try await api.startSession(title: title)
+                lines = []
+            }
             self.api = api
             sessionId = id
-            lines = []
 
             try await connect()
 
@@ -95,8 +122,10 @@ final class LiveModel {
                 Task { @MainActor in self.micPaused(paused) }
             }
             try capture.start()
-            startedAt = Date()
+            startedAt = saved?.startedAt ?? Date()
             phase = .listening
+            unfinished = nil
+            saveOpenSession()
         } catch {
             capture.stop()
             closeSocket()
@@ -125,13 +154,34 @@ final class LiveModel {
         }
     }
 
-    private func finish() {
+    /// keepOpen: the session did not end well (connection lost), so offer "Continue listening".
+    private func finish(keepOpen: Bool = false) {
         stopTimeout?.cancel()
         stopTimeout = nil
         closeSocket()
         phase = .idle
         notice = nil
         startedAt = nil
+        if keepOpen {
+            unfinished = OpenSessionStore.load()
+        } else {
+            OpenSessionStore.clear()
+        }
+    }
+
+    /// Save the open session on the phone. Called after every change to the lines.
+    private func saveOpenSession() {
+        guard phase == .listening || phase == .stopping,
+              let api, let sessionId, let startedAt
+        else { return }
+        OpenSessionStore.save(
+            OpenSession(
+                sessionId: sessionId,
+                startedAt: startedAt,
+                serverURL: api.baseURL.absoluteString,
+                lines: lines
+            )
+        )
     }
 
     // MARK: - WebSocket
@@ -179,6 +229,7 @@ final class LiveModel {
             if let id = frame.id, let start = frame.start, let end = frame.end,
                let text = frame.text, !lines.contains(where: { $0.id == id }) {
                 lines.append(LiveLine(id: id, start: start, end: end, text: text))
+                saveOpenSession()
             }
         case "error":
             errorText = frame.message
@@ -217,7 +268,7 @@ final class LiveModel {
         }
         // All tries failed. Stop listening. The lines so far are saved on the Mac.
         capture.stop()
-        finish()
+        finish(keepOpen: true)
         errorText = "Lost the connection to the Mac. The lines so far are saved."
     }
 
@@ -229,6 +280,7 @@ final class LiveModel {
         let known = Set(lines.map(\.id))
         let missing = saved.filter { !known.contains($0.id) }
         lines = (lines + missing).sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+        saveOpenSession()
     }
 
     // MARK: - Star and speaker
@@ -247,6 +299,7 @@ final class LiveModel {
         guard let api, let i = lines.firstIndex(where: { $0.id == lineId }) else { return }
         let starred = !lines[i].starred
         lines[i].starred = starred
+        saveOpenSession()
         do {
             try await api.setStar(lineId: lineId, starred: starred)
         } catch {
@@ -262,6 +315,7 @@ final class LiveModel {
         let new = (clean?.isEmpty ?? true) ? nil : clean
         let old = lines[i].speaker
         lines[i].speaker = new
+        saveOpenSession()
         do {
             try await api.setSpeaker(lineId: lineId, speaker: new)
         } catch {

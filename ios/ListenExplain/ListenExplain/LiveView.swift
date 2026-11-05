@@ -20,6 +20,14 @@ struct LiveView: View {
                     )
                 }
 
+                if model.phase == .idle, let open = model.unfinished {
+                    ResumeCard(
+                        session: open,
+                        onContinue: { Task { await model.resume() } },
+                        onEnd: { model.forgetUnfinished() }
+                    )
+                }
+
                 LinesList(
                     lines: model.lines,
                     isListening: model.phase == .listening,
@@ -102,6 +110,38 @@ struct LiveView: View {
             ProgressView("Saving…")
                 .frame(maxWidth: .infinity, minHeight: 50)
         }
+    }
+}
+
+/// Shown when a session did not end with Stop. You choose; the app never starts the mic alone.
+private struct ResumeCard: View {
+    let session: OpenSession
+    let onContinue: () -> Void
+    let onEnd: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("A session was still open", systemImage: "exclamationmark.circle.fill")
+                .font(.headline)
+            Text(
+                "Started \(session.startedAt.formatted(date: .omitted, time: .shortened))"
+                    + " · \(session.lines.count) lines. The lines are saved on the Mac."
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            HStack {
+                Button(action: onContinue) {
+                    Label("Continue listening", systemImage: "mic.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                Button("End it", role: .destructive, action: onEnd)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+        .padding()
     }
 }
 
