@@ -4,6 +4,7 @@ This is the only file that talks to Postgres. Other files call these functions.
 Each function does one small job. Every change is saved right away (autocommit).
 """
 
+from datetime import date
 from typing import Any
 
 import psycopg
@@ -226,6 +227,27 @@ def get_words(conn: psycopg.Connection, session_id: int) -> list[Row]:
         WHERE session_id = %s ORDER BY id
         """,
         (session_id,),
+    ).fetchall()
+
+
+def list_words(
+    conn: psycopg.Connection, since: date | None = None, limit: int = 100
+) -> list[Row]:
+    """Return saved words from all sessions, newest first.
+
+    since: only words saved on this day or later. Also used by the MCP tool later.
+    """
+    return conn.execute(
+        """
+        SELECT w.id, w.phrase, w.meaning, w.example, w.created_at,
+               w.session_id, s.title AS session_title
+        FROM words w
+        LEFT JOIN sessions s ON s.id = w.session_id
+        WHERE %(since)s::date IS NULL OR w.created_at >= %(since)s::date
+        ORDER BY w.created_at DESC, w.id DESC
+        LIMIT %(limit)s
+        """,
+        {"since": since, "limit": limit},
     ).fetchall()
 
 

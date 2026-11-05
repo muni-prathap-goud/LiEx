@@ -5,6 +5,7 @@ Whisper is real (on the short test recording).
 """
 
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -456,3 +457,58 @@ def test_explain_more_stream_keeps_old_answer_on_error(client, conn, monkeypatch
 
     assert read_ndjson(response)[-1]["type"] == "error"
     assert db.get_explanation(conn, line_id) == "Old answer."
+
+
+# ---------- GET /words ----------
+
+
+def add_word(conn, session_id, phrase, days_ago=0):
+    conn.execute(
+        "INSERT INTO words (session_id, phrase, meaning, example, created_at)"
+        " VALUES (%s, %s, 'a meaning', NULL, now() - make_interval(days => %s))",
+        (session_id, phrase, days_ago),
+    )
+
+
+def test_list_words_newest_first_with_session_title(client, conn):
+    session_id = db.create_session(conn, "Weekly sync")
+    add_word(conn, session_id, "old phrase", days_ago=3)
+    add_word(conn, session_id, "new phrase")
+
+    response = client.get("/words")
+
+    assert response.status_code == 200
+    words = response.json()
+    assert [w["phrase"] for w in words] == ["new phrase", "old phrase"]
+    assert words[0]["session_title"] == "Weekly sync"
+    assert words[0]["meaning"] == "a meaning"
+    assert words[0]["example"] is None
+
+
+def test_list_words_empty(client):
+    assert client.get("/words").json() == []
+
+
+def test_list_words_since_and_limit(client, conn):
+    session_id = db.create_session(conn)
+    add_word(conn, session_id, "ten days ago", days_ago=10)
+    add_word(conn, session_id, "today 1")
+    add_word(conn, session_id, "today 2")
+
+    since = (datetime.now() - timedelta(days=2)).date().isoformat()
+    recent = client.get("/words", params={"since": since}).json()
+    assert {w["phrase"] for w in recent} == {"today 1", "today 2"}
+
+    assert len(client.get("/words", params={"limit": 1}).json()) == 1
+    assert client.get("/words", params={"since": "not a date"}).status_code == 422
+
+
+def test_words_stay_when_session_is_deleted(client, conn):
+    session_id = db.create_session(conn, "Gone")
+    add_word(conn, session_id, "touch base")
+    conn.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
+
+    words = client.get("/words").json()
+    assert words[0]["phrase"] == "touch base"
+    assert words[0]["session_id"] is None
+    assert words[0]["session_title"] is None

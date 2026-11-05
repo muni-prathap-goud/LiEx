@@ -64,6 +64,21 @@ struct APIClient {
         return try JSONDecoder().decode(Answer.self, from: data).lines
     }
 
+    /// Sessions, newest first.
+    func sessions() async throws -> [SessionItem] {
+        try JSONDecoder.server.decode([SessionItem].self, from: try await get("sessions"))
+    }
+
+    /// One session with its lines, summary and words.
+    func session(id: Int) async throws -> SessionDetail {
+        try JSONDecoder.server.decode(SessionDetail.self, from: try await get("sessions/\(id)"))
+    }
+
+    /// Saved words from all sessions, newest first.
+    func words() async throws -> [WordItem] {
+        try JSONDecoder.server.decode([WordItem].self, from: try await get("words"))
+    }
+
     func setStar(lineId: Int, starred: Bool) async throws {
         _ = try await post("lines/\(lineId)/star", json: ["starred": starred])
     }

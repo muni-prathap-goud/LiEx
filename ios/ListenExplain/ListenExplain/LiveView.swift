@@ -210,8 +210,8 @@ extension LinesList {
     }
 }
 
-/// One line: time, speaker (if tagged), text, and a star button.
-private struct LineRow: View {
+/// One line: time, speaker (if tagged), text, and a star button. Also used in History.
+struct LineRow: View {
     let line: LiveLine
     let onStar: () -> Void
 

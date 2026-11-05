@@ -8,7 +8,7 @@ import json
 import shutil
 import tempfile
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -138,6 +138,13 @@ class WordOut(BaseModel):
     example: str | None
 
 
+class WordListItem(WordOut):
+    id: int
+    created_at: datetime
+    session_id: int | None
+    session_title: str | None
+
+
 class SessionDetailOut(BaseModel):
     id: int
     title: str | None
@@ -206,6 +213,22 @@ def get_session(session_id: int, conn: Conn) -> SessionDetailOut:
         lines=[_full_line(row) for row in db.get_lines(conn, session_id)],
         words=[WordOut(**row) for row in db.get_words(conn, session_id)],
     )
+
+
+# ---------- /words ----------
+
+
+@router.get("/words")
+def list_words(
+    conn: Conn,
+    since: date | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> list[WordListItem]:
+    """Saved words and phrases from all sessions, newest first.
+
+    since: a day like 2026-11-01. Only words saved on that day or later.
+    """
+    return [WordListItem(**row) for row in db.list_words(conn, since, limit)]
 
 
 # ---------- /lines/{id}/star and /lines/{id}/speaker ----------
