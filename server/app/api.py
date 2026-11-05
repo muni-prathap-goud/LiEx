@@ -8,6 +8,7 @@ import json
 import shutil
 import tempfile
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -18,13 +19,14 @@ from fastapi import (
     Depends,
     File,
     HTTPException,
+    Query,
     Response,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
 )
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app import db, live, llm, stt
 from app.config import settings
@@ -110,6 +112,67 @@ class SessionOut(BaseModel):
     id: int
 
 
+class SessionListItem(BaseModel):
+    id: int
+    title: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    line_count: int
+    starred_count: int
+
+
+class FullLineOut(BaseModel):
+    """A line with everything the app shows: star and speaker too."""
+
+    id: int
+    start: float
+    end: float
+    text: str
+    speaker: str | None
+    starred: bool
+
+
+class WordOut(BaseModel):
+    phrase: str
+    meaning: str
+    example: str | None
+
+
+class SessionDetailOut(BaseModel):
+    id: int
+    title: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    summary: str | None
+    lines: list[FullLineOut]
+    words: list[WordOut]
+
+
+class StarIn(BaseModel):
+    starred: bool  # 0 or 1 (or false / true)
+
+
+class SpeakerIn(BaseModel):
+    """An empty name removes the tag."""
+
+    speaker: str | None = Field(default=None, max_length=60)
+
+
+class LineIdIn(BaseModel):
+    line_id: int
+
+
+def _full_line(row: dict) -> FullLineOut:
+    return FullLineOut(
+        id=row["id"],
+        start=row["start_sec"],
+        end=row["end_sec"],
+        text=row["text"],
+        speaker=row["speaker"],
+        starred=row["starred"],
+    )
+
+
 # ---------- /sessions ----------
 
 
@@ -118,6 +181,53 @@ def start_session(conn: Conn, body: SessionIn | None = None) -> SessionOut:
     """Start a new session. The title is optional."""
     title = body.title if body else None
     return SessionOut(id=db.create_session(conn, title=title))
+
+
+@router.get("/sessions")
+def list_sessions(
+    conn: Conn, limit: Annotated[int, Query(ge=1, le=200)] = 50
+) -> list[SessionListItem]:
+    """List sessions, newest first."""
+    return [SessionListItem(**row) for row in db.list_sessions(conn, limit)]
+
+
+@router.get("/sessions/{session_id}")
+def get_session(session_id: int, conn: Conn) -> SessionDetailOut:
+    """One session with all its lines, the summary and the saved words."""
+    session = db.get_session(conn, session_id)
+    if session is None:
+        raise HTTPException(404, f"Session {session_id} not found.")
+    return SessionDetailOut(
+        id=session["id"],
+        title=session["title"],
+        started_at=session["started_at"],
+        ended_at=session["ended_at"],
+        summary=session["summary"],
+        lines=[_full_line(row) for row in db.get_lines(conn, session_id)],
+        words=[WordOut(**row) for row in db.get_words(conn, session_id)],
+    )
+
+
+# ---------- /lines/{id}/star and /lines/{id}/speaker ----------
+
+
+@router.post("/lines/{line_id}/star")
+def star_line(line_id: int, body: StarIn, conn: Conn) -> FullLineOut:
+    """Star or un-star a line. Starred lines go into the summary."""
+    row = db.set_starred(conn, line_id, body.starred)
+    if row is None:
+        raise HTTPException(404, f"Line {line_id} not found.")
+    return _full_line(row)
+
+
+@router.post("/lines/{line_id}/speaker")
+def tag_speaker(line_id: int, body: SpeakerIn, conn: Conn) -> FullLineOut:
+    """Tag who said a line. Send an empty name to remove the tag."""
+    name = (body.speaker or "").strip() or None
+    row = db.set_speaker(conn, line_id, name)
+    if row is None:
+        raise HTTPException(404, f"Line {line_id} not found.")
+    return _full_line(row)
 
 
 # ---------- /transcribe ----------
@@ -213,6 +323,14 @@ def explain_stream(body: ExplainIn, conn: Conn, url: DbUrl) -> StreamingResponse
         before = db.get_lines_before(conn, line_id, settings.explain_context_lines)
         text, context = line["text"], [row["text"] for row in before]
 
+    return _stream_new_answer(text, context, line_id, url)
+
+
+def _stream_new_answer(
+    text: str, context: list[str], line_id: int | None, url: str
+) -> StreamingResponse:
+    """Ask Ollama and send the answer in pieces. Save it only if it is complete."""
+
     def pieces() -> Iterator[str]:
         answer = ""
         try:
@@ -229,6 +347,39 @@ def explain_stream(body: ExplainIn, conn: Conn, url: DbUrl) -> StreamingResponse
         yield _ndjson({"type": "done", "line_id": line_id, "cached": False})
 
     return StreamingResponse(pieces(), media_type=NDJSON)
+
+
+# ---------- /explain_more ----------
+
+
+def _line_and_more_context(
+    conn: psycopg.Connection, line_id: int
+) -> tuple[str, list[str]]:
+    """The line's text, and the 15 lines before it (EXPLAIN_MORE_CONTEXT_LINES)."""
+    line = db.get_line(conn, line_id)
+    if line is None:
+        raise HTTPException(404, f"Line {line_id} not found.")
+    before = db.get_lines_before(conn, line_id, settings.explain_more_context_lines)
+    return line["text"], [row["text"] for row in before]
+
+
+@router.post("/explain_more")
+def explain_more(body: LineIdIn, conn: Conn) -> ExplainOut:
+    """Explain a line again, with more lines before it. Replaces the saved answer."""
+    text, context = _line_and_more_context(conn, body.line_id)
+    answer = _ask_ollama(text, context)
+    db.save_explanation(conn, body.line_id, answer)
+    return ExplainOut(explanation=answer, line_id=body.line_id, cached=False)
+
+
+@router.post("/explain_more/stream")
+def explain_more_stream(body: LineIdIn, conn: Conn, url: DbUrl) -> StreamingResponse:
+    """Same as /explain_more, but the answer comes in pieces (like /explain/stream).
+
+    The old answer is replaced only when the new one is complete.
+    """
+    text, context = _line_and_more_context(conn, body.line_id)
+    return _stream_new_answer(text, context, body.line_id, url)
 
 
 # ---------- /health ----------

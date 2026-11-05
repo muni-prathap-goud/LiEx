@@ -85,12 +85,29 @@ def get_session(conn: psycopg.Connection, session_id: int) -> Row | None:
     """Return the session, plus elapsed_sec: seconds since it started."""
     return conn.execute(
         """
-        SELECT id, title, started_at, ended_at,
+        SELECT id, title, started_at, ended_at, summary,
                extract(epoch FROM now() - started_at)::float AS elapsed_sec
         FROM sessions WHERE id = %s
         """,
         (session_id,),
     ).fetchone()
+
+
+def list_sessions(conn: psycopg.Connection, limit: int = 50) -> list[Row]:
+    """Return sessions, newest first, with how many lines and stars each has."""
+    return conn.execute(
+        """
+        SELECT s.id, s.title, s.started_at, s.ended_at,
+               count(l.id)::int AS line_count,
+               count(l.id) FILTER (WHERE l.starred)::int AS starred_count
+        FROM sessions s
+        LEFT JOIN lines l ON l.session_id = s.id
+        GROUP BY s.id
+        ORDER BY s.started_at DESC, s.id DESC
+        LIMIT %s
+        """,
+        (limit,),
+    ).fetchall()
 
 
 # ---------- Lines ----------
@@ -114,6 +131,35 @@ def add_line(
 def get_line(conn: psycopg.Connection, line_id: int) -> Row | None:
     return conn.execute(
         f"SELECT {LINE_COLUMNS} FROM lines WHERE id = %s", (line_id,)
+    ).fetchone()
+
+
+def get_lines(conn: psycopg.Connection, session_id: int) -> list[Row]:
+    """Return all lines of a session, in time order (oldest first)."""
+    return conn.execute(
+        f"""
+        SELECT {LINE_COLUMNS} FROM lines WHERE session_id = %s
+        ORDER BY start_sec, id
+        """,
+        (session_id,),
+    ).fetchall()
+
+
+def set_starred(conn: psycopg.Connection, line_id: int, starred: bool) -> Row | None:
+    """Star or un-star a line. Return the line, or None if it does not exist."""
+    return conn.execute(
+        f"UPDATE lines SET starred = %s WHERE id = %s RETURNING {LINE_COLUMNS}",
+        (starred, line_id),
+    ).fetchone()
+
+
+def set_speaker(
+    conn: psycopg.Connection, line_id: int, speaker: str | None
+) -> Row | None:
+    """Tag who said a line (None removes the tag). Return the line, or None."""
+    return conn.execute(
+        f"UPDATE lines SET speaker = %s WHERE id = %s RETURNING {LINE_COLUMNS}",
+        (speaker, line_id),
     ).fetchone()
 
 
@@ -167,6 +213,20 @@ def save_explanation(conn: psycopg.Connection, line_id: int, explanation: str) -
         """,
         (line_id, explanation),
     )
+
+
+# ---------- Words ----------
+
+
+def get_words(conn: psycopg.Connection, session_id: int) -> list[Row]:
+    """Return the saved words and phrases of a session (filled in Phase 4)."""
+    return conn.execute(
+        """
+        SELECT id, phrase, meaning, example, created_at FROM words
+        WHERE session_id = %s ORDER BY id
+        """,
+        (session_id,),
+    ).fetchall()
 
 
 # ---------- Search ----------

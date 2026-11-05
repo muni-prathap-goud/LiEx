@@ -257,3 +257,202 @@ def test_explain_stream_error_on_the_way(client, conn, monkeypatch):
 
     assert read_ndjson(response)[-1]["type"] == "error"
     assert db.get_explanation(conn, line_id) is None  # half answers are not saved
+
+
+# ---------- GET /sessions and GET /sessions/{id} ----------
+
+
+def test_list_sessions_newest_first_with_counts(client, conn):
+    old = db.create_session(conn, "Old meeting")
+    conn.execute(
+        "UPDATE sessions SET started_at = now() - interval '1 day' WHERE id = %s",
+        (old,),
+    )
+    new = db.create_session(conn, "New meeting")
+    first = db.add_line(conn, new, 0, 1, "Hi.")
+    db.add_line(conn, new, 1, 2, "Bye.")
+    db.set_starred(conn, first, True)
+
+    response = client.get("/sessions")
+
+    assert response.status_code == 200
+    items = response.json()
+    assert [s["id"] for s in items] == [new, old]
+    assert items[0]["title"] == "New meeting"
+    assert items[0]["line_count"] == 2
+    assert items[0]["starred_count"] == 1
+    assert items[1]["line_count"] == 0
+    assert items[0]["ended_at"] is None
+
+
+def test_list_sessions_limit(client, conn):
+    for i in range(3):
+        db.create_session(conn, f"S{i}")
+    assert len(client.get("/sessions", params={"limit": 2}).json()) == 2
+    assert client.get("/sessions", params={"limit": 0}).status_code == 422
+
+
+def test_get_session_with_lines_in_time_order(client, conn):
+    session_id = db.create_session(conn, "Weekly sync")
+    late = db.add_line(conn, session_id, 5.0, 6.0, "Second.")
+    early = db.add_line(conn, session_id, 1.0, 2.0, "First.")
+    db.set_speaker(conn, early, "John")
+
+    response = client.get(f"/sessions/{session_id}")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["title"] == "Weekly sync"
+    assert data["summary"] is None
+    assert data["words"] == []
+    assert data["lines"] == [
+        {
+            "id": early,
+            "start": 1.0,
+            "end": 2.0,
+            "text": "First.",
+            "speaker": "John",
+            "starred": False,
+        },
+        {
+            "id": late,
+            "start": 5.0,
+            "end": 6.0,
+            "text": "Second.",
+            "speaker": None,
+            "starred": False,
+        },
+    ]
+
+
+def test_get_session_shows_words(client, conn):
+    session_id = db.create_session(conn)
+    conn.execute(
+        "INSERT INTO words (session_id, phrase, meaning, example) VALUES (%s, %s, %s, %s)",
+        (session_id, "touch base", "talk again briefly", "Let's touch base on Monday."),
+    )
+    words = client.get(f"/sessions/{session_id}").json()["words"]
+    assert words == [
+        {
+            "phrase": "touch base",
+            "meaning": "talk again briefly",
+            "example": "Let's touch base on Monday.",
+        }
+    ]
+
+
+def test_get_missing_session(client):
+    response = client.get("/sessions/999")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Session 999 not found."
+
+
+# ---------- /lines/{id}/star and /lines/{id}/speaker ----------
+
+
+def test_star_and_unstar_line(client, conn):
+    session_id = db.create_session(conn)
+    line_id = db.add_line(conn, session_id, 0, 1, "Deadline is Friday.")
+
+    response = client.post(f"/lines/{line_id}/star", json={"starred": 1})
+    assert response.status_code == 200
+    assert response.json()["starred"] is True
+    assert db.get_line(conn, line_id)["starred"] is True
+
+    client.post(f"/lines/{line_id}/star", json={"starred": 0})
+    assert db.get_line(conn, line_id)["starred"] is False
+
+
+def test_star_missing_line(client):
+    assert client.post("/lines/999/star", json={"starred": 1}).status_code == 404
+
+
+def test_star_needs_a_value(client, conn):
+    session_id = db.create_session(conn)
+    line_id = db.add_line(conn, session_id, 0, 1, "Hi.")
+    assert client.post(f"/lines/{line_id}/star", json={}).status_code == 422
+
+
+def test_tag_and_clear_speaker(client, conn):
+    session_id = db.create_session(conn)
+    line_id = db.add_line(conn, session_id, 0, 1, "Hi.")
+
+    response = client.post(f"/lines/{line_id}/speaker", json={"speaker": "  John "})
+    assert response.status_code == 200
+    assert response.json()["speaker"] == "John"
+    assert db.get_line(conn, line_id)["speaker"] == "John"
+
+    client.post(f"/lines/{line_id}/speaker", json={"speaker": ""})
+    assert db.get_line(conn, line_id)["speaker"] is None
+
+
+def test_speaker_missing_line(client):
+    assert (
+        client.post("/lines/999/speaker", json={"speaker": "John"}).status_code == 404
+    )
+
+
+def test_speaker_name_too_long(client, conn):
+    session_id = db.create_session(conn)
+    line_id = db.add_line(conn, session_id, 0, 1, "Hi.")
+    body = {"speaker": "x" * 61}
+    assert client.post(f"/lines/{line_id}/speaker", json=body).status_code == 422
+
+
+# ---------- /explain_more and /explain_more/stream ----------
+
+
+def test_explain_more_uses_15_lines_and_replaces_answer(client, conn, fake_explain):
+    session_id = db.create_session(conn)
+    ids = [db.add_line(conn, session_id, i, i + 1, f"Line {i}.") for i in range(20)]
+    db.save_explanation(conn, ids[19], "Old answer.")
+
+    response = client.post("/explain_more", json={"line_id": ids[19]})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "explanation": "Meaning: about 'Line 19.'",
+        "line_id": ids[19],
+        "cached": False,
+    }
+    text, context = fake_explain[0]
+    assert text == "Line 19."
+    assert context == [f"Line {i}." for i in range(4, 19)]  # the 15 lines before
+    assert db.get_explanation(conn, ids[19]) == "Meaning: about 'Line 19.'"
+
+
+def test_explain_more_missing_line(client, fake_explain):
+    assert client.post("/explain_more", json={"line_id": 999}).status_code == 404
+    assert fake_explain == []
+
+
+def test_explain_more_stream_replaces_answer(client, conn, fake_stream):
+    session_id = db.create_session(conn)
+    ids = [db.add_line(conn, session_id, i, i + 1, f"Line {i}.") for i in range(3)]
+    db.save_explanation(conn, ids[2], "Old answer.")
+
+    response = client.post("/explain_more/stream", json={"line_id": ids[2]})
+
+    assert read_ndjson(response) == [
+        {"type": "text", "text": "**Meaning:**"},
+        {"type": "text", "text": " about it."},
+        {"type": "done", "line_id": ids[2], "cached": False},
+    ]
+    assert fake_stream == [("Line 2.", ["Line 0.", "Line 1."])]
+    assert db.get_explanation(conn, ids[2]) == "**Meaning:** about it."
+
+
+def test_explain_more_stream_keeps_old_answer_on_error(client, conn, monkeypatch):
+    def broken(text, context_lines, client=None):
+        yield "**Mea"
+        raise llm.LLMError("Ollama is not running.")
+
+    monkeypatch.setattr(llm, "explain_stream", broken)
+    session_id = db.create_session(conn)
+    line_id = db.add_line(conn, session_id, 0, 1, "Hi.")
+    db.save_explanation(conn, line_id, "Old answer.")
+
+    response = client.post("/explain_more/stream", json={"line_id": line_id})
+
+    assert read_ndjson(response)[-1]["type"] == "error"
+    assert db.get_explanation(conn, line_id) == "Old answer."

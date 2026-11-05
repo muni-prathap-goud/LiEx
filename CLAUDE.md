@@ -155,6 +155,7 @@ CREATE TABLE words (
 | `POST` | `/explain` | Body `{line_id}` or `{text}` → simple explanation (saved if `line_id`, returned from cache if already exists) |
 | `POST` | `/explain/stream` | Same body as `/explain`. The answer comes in pieces while Ollama writes it (NDJSON: `{"type":"text","text":"…"}` many times, then `{"type":"done","line_id":…,"cached":…}`, or `{"type":"error","message":"…"}`). First words in under 1 s. Only full answers are saved. |
 | `POST` | `/explain_more` | Body `{line_id}`. Re-runs explain with 15 lines of context instead of 3. Overwrites the cached explanation. |
+| `POST` | `/explain_more/stream` | Same as `/explain_more`, but the answer comes in pieces (same NDJSON as `/explain/stream`). The old answer is replaced only when the new one is complete. |
 | `POST` | `/lines/{id}/star` | Body `{starred: 0|1}`. Star or un-star a line. |
 | `POST` | `/lines/{id}/speaker` | Body `{speaker: "John"}`. Tag who said a line. |
 | `POST` | `/transcribe` | Upload a `.wav` file → lines (used in Phase 1 and tests) |
@@ -301,6 +302,7 @@ Finish each phase, test it, and wait for me before starting the next.
 - **Rolling summary** stored in `sessions.memory` — a short running summary updated every ~20 lines. Makes Explain much smarter for long sessions. We added the column already so v2 is a clean upgrade.
 - **Auto speaker detection** (speechbrain or pyannote.audio). v1 has the column and a hand-tag UI; v2 fills it automatically.
 - **Speaking coach mode:** app listens to me (not others), gives grammar tips, filler-word counts, pronunciation hints. Uses Ollama for grammar + a separate tool (likely a pronunciation model) for sound-level feedback. Same local-only rules.
+- **Capture online meetings and calls.** iOS gives the mic to a phone call, and no app can record the call (found in a test on 2026-11-04). Options: capture the Mac's own sound (meeting app on the Mac Mini), share a Chrome tab's sound (meeting on another laptop), or put the call on speaker and let a second device listen. After a call: iPhone call recording (iOS 18.1+) → upload to `/transcribe`.
 - **"Explain differently" button:** regenerates the explanation with a simpler prompt when the first one is unclear.
 - **LLM transcript clean-up before summary:** one extra pass to fix small Whisper errors before summarizing.
 
