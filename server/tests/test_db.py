@@ -92,3 +92,22 @@ def test_search_sees_edited_text(conn):
 
 def test_search_with_odd_input_does_not_crash(conn):
     assert db.search_lines(conn, '"( & | !') == []
+
+
+def test_end_session_keeps_first_end_time(conn):
+    session_id = db.create_session(conn, "Sync")
+    assert db.end_session(conn, session_id) is True
+    first = db.get_session(conn, session_id)["ended_at"]
+    assert first is not None
+    assert db.end_session(conn, session_id) is True
+    assert db.get_session(conn, session_id)["ended_at"] == first
+
+
+def test_end_session_missing(conn):
+    assert db.end_session(conn, 999) is False
+
+
+def test_save_summary(conn):
+    session_id = db.create_session(conn)
+    db.save_summary(conn, session_id, "- We ship on Friday.")
+    assert db.get_session(conn, session_id)["summary"] == "- We ship on Friday."

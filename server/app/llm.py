@@ -9,10 +9,18 @@ from collections.abc import Iterator
 import httpx
 
 from app.config import settings
-from app.prompts import build_explain_prompt
+from app.prompts import (
+    build_chunk_prompt,
+    build_combine_prompt,
+    build_explain_prompt,
+    build_summary_prompt,
+)
 
 # Low temperature = calmer, more steady answers.
 TEMPERATURE = 0.3
+# Summaries use 0: the same lines always give the same summary.
+# In tests (2026-11-05), 0 also split topics less and kept the right result.
+SUMMARY_TEMPERATURE = 0.0
 
 
 class LLMError(RuntimeError):
@@ -34,7 +42,9 @@ def _not_running_message() -> str:
     return "Ollama is not running. Start it with: brew services start ollama"
 
 
-def generate(prompt: str, client: httpx.Client | None = None) -> str:
+def generate(
+    prompt: str, client: httpx.Client | None = None, temperature: float = TEMPERATURE
+) -> str:
     """Send one prompt to Ollama and return the answer text."""
     client = client or _make_client()
     body = {
@@ -42,7 +52,7 @@ def generate(prompt: str, client: httpx.Client | None = None) -> str:
         "prompt": prompt,
         "stream": False,
         "keep_alive": settings.ollama_keep_alive,
-        "options": {"temperature": TEMPERATURE},
+        "options": {"temperature": temperature},
     }
     try:
         response = client.post("/api/generate", json=body)
@@ -113,6 +123,49 @@ def explain_stream(
 ) -> Iterator[str]:
     """Explain one sentence in simple English, in pieces as they are written."""
     return generate_stream(build_explain_prompt(text, context_lines), client)
+
+
+def split_into_chunks(lines: list[str], max_words: int) -> list[str]:
+    """Group lines into chunks of about max_words words. A line is never cut.
+
+    A single line longer than max_words gets a chunk of its own.
+    """
+    chunks: list[str] = []
+    current: list[str] = []
+    count = 0
+    for line in lines:
+        words = len(line.split())
+        if current and count + words > max_words:
+            chunks.append("\n".join(current))
+            current, count = [], 0
+        current.append(line)
+        count += words
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
+def summarize(
+    lines: list[str], starred_lines: list[str], client: httpx.Client | None = None
+) -> str:
+    """Make the end-of-session summary in two steps.
+
+    If the meeting fits in one chunk (~SUMMARY_CHUNK_WORDS words), one call is enough:
+    Ollama reads the real lines, so no detail is lost.
+    Else, step 1: summarize each chunk. Step 2: combine the small summaries.
+    Small steps work better for an 8B model than one very long prompt.
+    """
+    client = client or _make_client()
+    chunks = split_into_chunks(lines, settings.summary_chunk_words)
+    if len(chunks) == 1:
+        prompt = build_summary_prompt(chunks[0], starred_lines)
+        return generate(prompt, client, SUMMARY_TEMPERATURE)
+    small = [
+        generate(build_chunk_prompt(chunk), client, SUMMARY_TEMPERATURE)
+        for chunk in chunks
+    ]
+    prompt = build_combine_prompt(small, starred_lines)
+    return generate(prompt, client, SUMMARY_TEMPERATURE)
 
 
 def warm_up(client: httpx.Client | None = None) -> None:

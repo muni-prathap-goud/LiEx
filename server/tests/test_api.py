@@ -512,3 +512,99 @@ def test_words_stay_when_session_is_deleted(client, conn):
     assert words[0]["phrase"] == "touch base"
     assert words[0]["session_id"] is None
     assert words[0]["session_title"] is None
+
+
+# ---------- /sessions/{id}/stop and the summary ----------
+
+
+@pytest.fixture
+def fake_summarize(monkeypatch):
+    """Replace Ollama for the summary. Remember each call."""
+    calls = []
+
+    def fake(lines, starred_lines, client=None):
+        calls.append((lines, starred_lines))
+        return "- Main point."
+
+    monkeypatch.setattr(llm, "summarize", fake)
+    return calls
+
+
+def test_stop_ends_session_and_makes_summary(client, conn, fake_summarize):
+    session_id = db.create_session(conn, "Sync")
+    first = db.add_line(conn, session_id, 0.0, 2.0, "We ship on Friday.")
+    db.add_line(conn, session_id, 2.0, 4.0, "Anna writes the notes.")
+    db.set_starred(conn, first, True)
+    db.set_speaker(conn, first, "John")
+
+    response = client.post(f"/sessions/{session_id}/stop")
+
+    assert response.status_code == 200
+    assert response.json()["summary_status"] == "working"
+    # The test client runs the background job before it returns.
+    assert fake_summarize == [
+        (
+            ["John: We ship on Friday.", "Anna writes the notes."],
+            ["John: We ship on Friday."],
+        )
+    ]
+    detail = client.get(f"/sessions/{session_id}").json()
+    assert detail["ended_at"] is not None
+    assert detail["summary"] == "- Main point."
+    assert detail["summary_status"] == "done"
+    assert detail["summary_error"] is None
+
+
+def test_stop_again_does_not_redo_summary(client, conn, fake_summarize):
+    session_id = db.create_session(conn)
+    db.add_line(conn, session_id, 0.0, 2.0, "Hello there.")
+    client.post(f"/sessions/{session_id}/stop")
+
+    response = client.post(f"/sessions/{session_id}/stop")
+
+    assert response.json()["summary_status"] == "done"
+    assert len(fake_summarize) == 1
+
+
+def test_stop_empty_session_needs_no_ollama(client, conn, fake_summarize):
+    session_id = db.create_session(conn)
+    client.post(f"/sessions/{session_id}/stop")
+
+    detail = client.get(f"/sessions/{session_id}").json()
+    assert detail["summary"] == "No one spoke in this session."
+    assert fake_summarize == []
+
+
+def test_stop_missing_session(client):
+    response = client.post("/sessions/999/stop")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Session 999 not found."
+
+
+def test_stop_summary_fails_then_try_again(client, conn, monkeypatch):
+    session_id = db.create_session(conn)
+    db.add_line(conn, session_id, 0.0, 2.0, "Hello there.")
+
+    def down(lines, starred_lines, client=None):
+        raise llm.LLMError("Ollama is not running.")
+
+    monkeypatch.setattr(llm, "summarize", down)
+    client.post(f"/sessions/{session_id}/stop")
+
+    detail = client.get(f"/sessions/{session_id}").json()
+    assert detail["summary"] is None
+    assert detail["summary_status"] == "failed"
+    assert detail["summary_error"] == "Ollama is not running."
+
+    monkeypatch.setattr(llm, "summarize", lambda lines, starred, client=None: "- OK.")
+    client.post(f"/sessions/{session_id}/stop")
+
+    detail = client.get(f"/sessions/{session_id}").json()
+    assert detail["summary"] == "- OK."
+    assert detail["summary_status"] == "done"
+
+
+def test_session_without_stop_has_no_summary(client, conn):
+    session_id = db.create_session(conn)
+    detail = client.get(f"/sessions/{session_id}").json()
+    assert detail["summary_status"] == "none"

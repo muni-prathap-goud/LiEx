@@ -70,6 +70,7 @@ listen-and-explain/
 │  │  ├─ stt.py           Whisper: audio → timed words → sentences
 │  │  ├─ live.py          live audio cutter: buffer, VAD, 10 s max, look-back
 │  │  ├─ llm.py           Ollama client
+│  │  ├─ summary.py       end of session: make and save the summary (background job)
 │  │  ├─ prompts.py       all prompt text in one place
 │  │  ├─ db.py            Postgres schema and queries (the only file with SQL)
 │  │  ├─ api.py           REST + WebSocket endpoints
@@ -149,9 +150,9 @@ CREATE TABLE words (
 | Method | Path | What it does |
 |---|---|---|
 | `POST` | `/sessions` | Start a session → `{id}` |
-| `POST` | `/sessions/{id}/stop` | End session, create chunked summary, extract words |
+| `POST` | `/sessions/{id}/stop` | End session. Answers at once; the chunked summary and words are made in the background. Safe to call again (tries again after a failure). |
 | `GET` | `/sessions` | List sessions (newest first) |
-| `GET` | `/sessions/{id}` | Session with lines, summary, words |
+| `GET` | `/sessions/{id}` | Session with lines, summary, words, and `summary_status` (`none`, `working`, `done`, `failed`) + `summary_error` |
 | `POST` | `/explain` | Body `{line_id}` or `{text}` → simple explanation (saved if `line_id`, returned from cache if already exists) |
 | `POST` | `/explain/stream` | Same body as `/explain`. The answer comes in pieces while Ollama writes it (NDJSON: `{"type":"text","text":"…"}` many times, then `{"type":"done","line_id":…,"cached":…}`, or `{"type":"error","message":"…"}`). First words in under 1 s. Only full answers are saved. |
 | `POST` | `/explain_more` | Body `{line_id}`. Re-runs explain with 15 lines of context instead of 3. Overwrites the cached explanation. |
@@ -210,27 +211,17 @@ CREATE TABLE words (
 
 Config knob: `EXPLAIN_CONTEXT_LINES=3` in `.env`. The "Explain with more context" button sends 15 instead.
 
-**Summarize — chunked**
+**Summarize — by topic**
 
-End-of-session summary is a **two-step chunked process** so long meetings do not overload the LLM:
+The full prompt text is in `prompts.py`. Main ideas:
 
-**Step 1 — summarize each chunk (~1500 words per chunk):**
-> Summarize this part of a meeting in 2 to 4 bullet points. Mention any decisions, deadlines, names, or action items. Simple English. Short sentences.
->
-> Chunk text: "{chunk_text}"
-
-**Step 2 — combine chunk summaries into the final summary:**
-> You have small summaries from parts of one meeting. Combine them into one clean final summary. Keep it short and clear. Include:
->
-> - Main points (3 to 6 bullets)
-> - Decisions
-> - To do: items (with the person if known)
-> - Starred lines: these were marked as important by the user
->
-> Use simple English. Short sentences.
->
-> Starred lines: "{starred_lines}"
-> Small summaries: "{per_chunk_summaries}"
+- **Short meeting** (fits in one ~1500-word chunk): **one step**. Ollama reads the real lines. (Two steps on a short meeting lost detail: in a test it missed "it's working".)
+- **Long meeting:** step 1 summarizes each chunk by topic. Step 2 combines them and joins the same topic from different parts.
+- **Format** (both final prompts): one bold block per topic (`**Topic name**` + points), then `**Decisions**`, `**To do**` (`task (person, when)`), and `**Starred lines**` (only if there are any). No title. No other sections.
+- **The LLM decides** how many topics and points, from the content, not from the meeting length. A small topic gets one point. Do not split one subject into many topics.
+- **Rules:** keep results (what worked, what did not, numbers, dates). If something changed later, give the final result. A decision is anything they agreed on (a new date, a plan, "not now, later"). Only write what was said. Never invent names, decisions or tasks; write "None." instead.
+- Speaker names tagged by hand go in as `John: text`.
+- Summaries use **temperature 0** (Explain keeps 0.3). Same lines → same summary. In tests it split topics less and kept the right result.
 
 **Extract words**
 
@@ -356,7 +347,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 5 | Explain context | 3 lines before. Config knob. "Explain more" button uses 15. | Pronouns and topic usually sit in the last 3 lines. User controls when to go deeper. |
 | 6 | Sentence lines | Walk through Whisper's timed words. Close a sentence on `. ? !` (not after short forms like `Mr.`). Times come from the first and last word. | Short tappable lines. One thought per line. Better UX in meetings. Walking the words (not splitting text, then matching times back) cannot get the times wrong. |
 | 7 | Browser mic in Phase 2 | Raw PCM via AudioWorklet. | Same format as iPhone. One server input path. Phase 2 tests the real Phase 3 server code. |
-| 8 | Long summaries | Chunked. ~1500 words per chunk. Combine step. | 8B model has "lost in the middle" problem. Chunking fixes it. |
+| 8 | Summaries | Topic-wise. One step if the meeting fits in one ~1500-word chunk; else chunk + combine. Fixed format. "None." instead of made-up items. | 8B model has "lost in the middle" problem, so long meetings are chunked. First test (2026-11-05): fixed "3 to 6 bullets" and forced sections made the model invent decisions and to-dos, and two steps on a short meeting lost the result. |
 | 9 | iOS background | Audio mode + `.playAndRecord` + auto-reconnect + resume. | iOS kills background apps. These are the minimum settings to keep listening when locked. |
 | 10 | MCP transport | Streamable HTTP. | Works over Tailscale for phone + other devices. Can add stdio wrapper later if Claude Desktop needs it. |
 | 11 | Database | Plain local PostgreSQL 17 from Homebrew. Not SQLite. Not Supabase (cloud or local). | I want to learn Postgres. Better search, and `pgvector` later. Local only, so privacy stays the same. Homebrew, not Docker: fewer moving parts and less RAM. Supabase cloud breaks the privacy rule. Local Supabase needs 2–4 GB RAM and we would not use its extra features. |

@@ -94,6 +94,25 @@ def get_session(conn: psycopg.Connection, session_id: int) -> Row | None:
     ).fetchone()
 
 
+def end_session(conn: psycopg.Connection, session_id: int) -> bool:
+    """Set ended_at. If it is already set, keep the first end time.
+
+    Returns False if there is no such session.
+    """
+    row = conn.execute(
+        "UPDATE sessions SET ended_at = coalesce(ended_at, now())"
+        " WHERE id = %s RETURNING id",
+        (session_id,),
+    ).fetchone()
+    return row is not None
+
+
+def save_summary(conn: psycopg.Connection, session_id: int, summary: str) -> None:
+    conn.execute(
+        "UPDATE sessions SET summary = %s WHERE id = %s", (summary, session_id)
+    )
+
+
 def list_sessions(conn: psycopg.Connection, limit: int = 50) -> list[Row]:
     """Return sessions, newest first, with how many lines and stars each has."""
     return conn.execute(

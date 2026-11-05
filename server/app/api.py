@@ -16,6 +16,7 @@ import numpy as np
 import psycopg
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     File,
     HTTPException,
@@ -28,7 +29,7 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app import db, live, llm, stt
+from app import db, live, llm, stt, summary
 from app.config import settings
 
 router = APIRouter()
@@ -151,8 +152,16 @@ class SessionDetailOut(BaseModel):
     started_at: datetime
     ended_at: datetime | None
     summary: str | None
+    summary_status: str  # "none", "working", "done" or "failed"
+    summary_error: str | None
     lines: list[FullLineOut]
     words: list[WordOut]
+
+
+class StopOut(BaseModel):
+    id: int
+    summary_status: str
+    summary_error: str | None
 
 
 class StarIn(BaseModel):
@@ -210,9 +219,37 @@ def get_session(session_id: int, conn: Conn) -> SessionDetailOut:
         started_at=session["started_at"],
         ended_at=session["ended_at"],
         summary=session["summary"],
+        **_summary_status(session_id, session["summary"]),
         lines=[_full_line(row) for row in db.get_lines(conn, session_id)],
         words=[WordOut(**row) for row in db.get_words(conn, session_id)],
     )
+
+
+def _summary_status(session_id: int, saved_summary: str | None) -> dict:
+    """Is the summary ready, being made, or did making it fail?"""
+    if saved_summary is not None:
+        return {"summary_status": "done", "summary_error": None}
+    state = summary.job_state(session_id)
+    if state is None:
+        return {"summary_status": "none", "summary_error": None}
+    return {"summary_status": state.status, "summary_error": state.message}
+
+
+@router.post("/sessions/{session_id}/stop")
+def stop_session(
+    session_id: int, conn: Conn, url: DbUrl, background: BackgroundTasks
+) -> StopOut:
+    """End the session and make the summary in the background.
+
+    The answer comes at once. Check GET /sessions/{id} until summary_status is
+    "done" or "failed". Safe to call again: after "failed", it tries again.
+    """
+    if not db.end_session(conn, session_id):
+        raise HTTPException(404, f"Session {session_id} not found.")
+    saved = db.get_session(conn, session_id)["summary"]
+    if saved is None and summary.try_mark_working(session_id):
+        background.add_task(summary.run_job, url, session_id)
+    return StopOut(id=session_id, **_summary_status(session_id, saved))
 
 
 # ---------- /words ----------

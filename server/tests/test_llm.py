@@ -5,13 +5,18 @@ One test uses the real Ollama. It is skipped if Ollama is not running.
 """
 
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
 
 from app import llm
 from app.config import settings
-from app.prompts import build_explain_prompt
+from app.prompts import (
+    build_combine_prompt,
+    build_explain_prompt,
+    build_summary_prompt,
+)
 
 
 def fake_client(handler) -> httpx.Client:
@@ -204,3 +209,86 @@ def test_real_ollama_streams():
     pieces = list(llm.explain_stream("Let's touch base on Friday.", []))
     assert len(pieces) > 3
     assert "Meaning" in "".join(pieces)
+
+
+# ---------- Summary ----------
+
+
+def test_split_into_chunks_keeps_lines_whole():
+    lines = ["one two three", "four five", "six seven eight nine", "ten"]
+    chunks = llm.split_into_chunks(lines, max_words=5)
+    assert chunks == ["one two three\nfour five", "six seven eight nine\nten"]
+
+
+def test_split_long_line_gets_own_chunk():
+    lines = ["a b", "c d e f g h i", "j"]
+    assert llm.split_into_chunks(lines, max_words=3) == ["a b", "c d e f g h i", "j"]
+
+
+def test_split_empty():
+    assert llm.split_into_chunks([], max_words=10) == []
+
+
+def test_combine_prompt_has_parts_and_starred():
+    prompt = build_combine_prompt(["- A", "- B"], ["John: Ship on Friday."])
+    assert "Part 1:\n- A" in prompt and "Part 2:\n- B" in prompt
+    assert "- John: Ship on Friday." in prompt
+    assert "**To do**" in prompt and "**Decisions**" in prompt
+    assert "**Starred lines**" in prompt
+    assert "join it into one topic" in prompt
+
+
+def test_combine_prompt_without_starred_has_no_starred_section():
+    prompt = build_combine_prompt(["- A"], [])
+    assert "Starred lines" not in prompt
+
+
+def test_summary_prompt_has_lines_and_rules():
+    prompt = build_summary_prompt("We ship on Friday.\nAnna: I write notes.", [])
+    assert "We ship on Friday.\nAnna: I write notes." in prompt
+    assert "Group the points by topic" in prompt
+    assert "give the final result" in prompt
+    assert "Do not invent names, decisions or tasks" in prompt
+    assert 'write "None." if there are none' in prompt
+    assert "Starred lines" not in prompt
+
+
+def test_summarize_short_meeting_is_one_call():
+    prompts = []
+    temps = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        prompts.append(body["prompt"])
+        temps.append(body["options"]["temperature"])
+        return httpx.Response(200, json={"response": "**Release**\n- Friday."})
+
+    lines = ["We ship on Friday.", "Anna writes the notes."]
+    answer = llm.summarize(lines, ["We ship on Friday."], client=fake_client(handler))
+
+    assert len(prompts) == 1
+    assert temps == [0.0]
+    assert "We ship on Friday.\nAnna writes the notes." in prompts[0]
+    assert "- We ship on Friday." in prompts[0]  # the starred line
+    assert answer == "**Release**\n- Friday."
+
+
+def test_summarize_one_call_per_chunk_then_combine(monkeypatch):
+    monkeypatch.setattr(llm, "settings", replace(llm.settings, summary_chunk_words=4))
+    prompts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompts.append(json.loads(request.content)["prompt"])
+        return httpx.Response(200, json={"response": f"summary {len(prompts)}"})
+
+    lines = ["We ship on Friday.", "Anna writes the notes.", "Budget is fine."]
+    answer = llm.summarize(lines, ["Budget is fine."], client=fake_client(handler))
+
+    # 3 lines of 4, 4 and 3 words with max 4 words → 3 chunks, then 1 combine call.
+    assert len(prompts) == 4
+    assert "We ship on Friday." in prompts[0]
+    assert "Summarize this part of a meeting" in prompts[0]
+    assert "Combine them" in prompts[3]
+    assert "Part 3:\nsummary 3" in prompts[3]
+    assert "- Budget is fine." in prompts[3]
+    assert answer == "summary 4"

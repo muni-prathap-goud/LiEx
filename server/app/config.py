@@ -49,6 +49,7 @@ class Settings:
     ollama_keep_alive: str
     explain_context_lines: int
     explain_more_context_lines: int
+    summary_chunk_words: int
     vad_min_silence_ms: int
     vad_min_speech_ms: int
     max_chunk_sec: float
@@ -77,6 +78,7 @@ def load_settings() -> Settings:
         ollama_keep_alive=_get_str("OLLAMA_KEEP_ALIVE", "5m"),
         explain_context_lines=_get_int("EXPLAIN_CONTEXT_LINES", 3),
         explain_more_context_lines=_get_int("EXPLAIN_MORE_CONTEXT_LINES", 15),
+        summary_chunk_words=_get_int("SUMMARY_CHUNK_WORDS", 1500),
         vad_min_silence_ms=_get_int("VAD_MIN_SILENCE_MS", 300),
         vad_min_speech_ms=_get_int("VAD_MIN_SPEECH_MS", 250),
         max_chunk_sec=_get_float("MAX_CHUNK_SEC", 10.0),
