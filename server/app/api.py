@@ -26,10 +26,10 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app import db, live, llm, stt, summary
+from app import db, export, live, llm, stt, summary
 from app.config import settings
 
 router = APIRouter()
@@ -222,6 +222,21 @@ def get_session(session_id: int, conn: Conn) -> SessionDetailOut:
         **_summary_status(session_id, session["summary"]),
         lines=[_full_line(row) for row in db.get_lines(conn, session_id)],
         words=[WordOut(**row) for row in db.get_words(conn, session_id)],
+    )
+
+
+@router.get("/sessions/{session_id}/export", response_class=PlainTextResponse)
+def export_session(session_id: int, conn: Conn) -> PlainTextResponse:
+    """The whole session as a plain text file: summary, words and all lines."""
+    session = db.get_session(conn, session_id)
+    if session is None:
+        raise HTTPException(404, f"Session {session_id} not found.")
+    text = export.session_text(
+        session, db.get_lines(conn, session_id), db.get_words(conn, session_id)
+    )
+    name = export.file_name(session)
+    return PlainTextResponse(
+        text, headers={"Content-Disposition": f'attachment; filename="{name}"'}
     )
 
 

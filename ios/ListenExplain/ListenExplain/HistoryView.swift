@@ -83,6 +83,7 @@ struct SessionDetailView: View {
     @State private var lines: [LiveLine] = []
     @State private var errorText: String?
     @State private var explaining: LiveLine?
+    @State private var exportFile: URL?
 
     var body: some View {
         List {
@@ -130,6 +131,14 @@ struct SessionDetailView: View {
         }
         .navigationTitle(detail?.displayTitle ?? "Session")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let exportFile {
+                // Save to Files, AirDrop, Mail, Notes…
+                ShareLink(item: exportFile) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+            }
+        }
         .refreshable { await load() }
         .task { await load() }
         .task(id: detail?.summaryStatus) { await waitForSummary() }
@@ -193,13 +202,27 @@ struct SessionDetailView: View {
 
     private func load() async {
         do {
-            let detail = try await APIClient(serverURL: serverURL).session(id: sessionId)
+            let api = try APIClient(serverURL: serverURL)
+            let detail = try await api.session(id: sessionId)
             self.detail = detail
             lines = detail.lines
             errorText = nil
+            exportFile = try? await saveExport(api: api, detail: detail)
         } catch {
             errorText = error.localizedDescription
         }
+    }
+
+    /// Get the text from the Mac and keep it in a temporary file, ready to share.
+    /// A new file each time, so it always has the newest stars and names.
+    private func saveExport(api: APIClient, detail: SessionDetail) async throws -> URL {
+        let data = try await api.exportText(sessionId: sessionId)
+        let day = detail.startedAt.formatted(
+            Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
+        )
+        let file = URL.temporaryDirectory.appending(path: "listen-\(sessionId)-\(day).txt")
+        try data.write(to: file, options: [.atomic, .completeFileProtection])
+        return file
     }
 
     /// The screen changes at once. If saving fails, it changes back.

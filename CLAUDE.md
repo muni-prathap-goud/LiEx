@@ -75,6 +75,7 @@ listen-and-explain/
 │  │  ├─ db.py            Postgres schema and queries (the only file with SQL)
 │  │  ├─ api.py           REST + WebSocket endpoints
 │  │  ├─ sentence.py      timed words → sentences, with abbreviation list
+│  │  ├─ export.py        one session → plain text (for Share)
 │  │  └─ mcp_server.py    MCP server
 │  ├─ tests/
 │  │  ├─ audio/           short test recordings
@@ -160,6 +161,7 @@ CREATE TABLE words (
 | `POST` | `/explain/stream` | Same body as `/explain`. The answer comes in pieces while Ollama writes it (NDJSON: `{"type":"text","text":"…"}` many times, then `{"type":"done","line_id":…,"cached":…}`, or `{"type":"error","message":"…"}`). First words in under 1 s. Only full answers are saved. |
 | `POST` | `/explain_more` | Body `{line_id}`. Re-runs explain with 15 lines of context instead of 3. Overwrites the cached explanation. |
 | `POST` | `/explain_more/stream` | Same as `/explain_more`, but the answer comes in pieces (same NDJSON as `/explain/stream`). The old answer is replaced only when the new one is complete. |
+| `GET` | `/sessions/{id}/export` | The session as a plain `.txt` (summary, words, starred lines, all lines with time and speaker). For the Share button. |
 | `GET` | `/words` | Saved words from all sessions, newest first. Optional `since` (a day like `2026-11-01`) and `limit`. For the Words tab. |
 | `POST` | `/lines/{id}/star` | Body `{starred: 0|1}`. Star or un-star a line. |
 | `POST` | `/lines/{id}/speaker` | Body `{speaker: "John"}`. Tag who said a line. |

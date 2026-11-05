@@ -20,6 +20,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from app import db, llm, summary
 from app.config import settings
+from app.export import clock
 
 server = MCPServer(
     name="listen-and-explain",
@@ -34,13 +35,6 @@ server = MCPServer(
 def db_url() -> str:
     """Tests replace this to use the test database."""
     return settings.database_url
-
-
-def _clock(seconds: float) -> str:
-    """Seconds from the session start → "m:ss" or "h:mm:ss"."""
-    total = max(0, int(seconds))
-    h, m, s = total // 3600, (total % 3600) // 60, total % 60
-    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -59,7 +53,7 @@ def _connect() -> psycopg.Connection:
 def _line(row: dict) -> dict[str, Any]:
     return {
         "line_id": row["id"],
-        "time": _clock(row["start_sec"]),
+        "time": clock(row["start_sec"]),
         "start_sec": round(row["start_sec"], 1),
         "speaker": row["speaker"],
         "starred": row["starred"],

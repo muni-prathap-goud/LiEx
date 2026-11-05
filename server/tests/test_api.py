@@ -667,3 +667,55 @@ def test_stop_words_fail_then_try_again(client, conn, monkeypatch, fake_summariz
     detail = client.get(f"/sessions/{session_id}").json()
     assert detail["summary_status"] == "done"
     assert len(detail["words"]) == 1
+
+
+# ---------- /sessions/{id}/export ----------
+
+
+def test_export_session_as_text(client, conn):
+    session_id = db.create_session(conn, "Weekly sync")
+    a = db.add_line(conn, session_id, 5.0, 7.0, "We ship on Friday.")
+    db.add_line(conn, session_id, 65.0, 67.0, "Let's circle back.")
+    db.set_starred(conn, a, True)
+    db.set_speaker(conn, a, "Anna")
+    db.save_summary(conn, session_id, "**Release**\n- Ship on Friday.")
+    db.replace_words(
+        conn,
+        session_id,
+        [
+            {
+                "phrase": "circle back",
+                "meaning": "Talk later.",
+                "example": "Let's circle back.",
+            }
+        ],
+    )
+
+    response = client.get(f"/sessions/{session_id}/export")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert f'filename="listen-{session_id}-' in response.headers["content-disposition"]
+    text = response.text
+    assert text.startswith("Weekly sync\n")
+    assert "SUMMARY\nRelease\n- Ship on Friday." in text  # no ** in a text file
+    assert "- circle back: Talk later.\n  Example: Let's circle back." in text
+    assert "STARRED LINES\n[0:05] ★ Anna: We ship on Friday." in text
+    assert (
+        "ALL LINES (2)\n[0:05] ★ Anna: We ship on Friday.\n[1:05] Let's circle back.\n"
+        in text
+    )
+
+
+def test_export_empty_session(client, conn):
+    session_id = db.create_session(conn)
+    text = client.get(f"/sessions/{session_id}/export").text
+    assert text.startswith(f"Session {session_id}\n")
+    assert "No summary yet." in text
+    assert "No lines in this session." in text
+    assert "WORDS AND PHRASES" not in text and "STARRED LINES" not in text
+
+
+def test_export_missing_session(client):
+    response = client.get("/sessions/999/export")
+    assert response.status_code == 404

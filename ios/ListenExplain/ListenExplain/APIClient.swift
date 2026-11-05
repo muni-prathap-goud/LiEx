@@ -80,6 +80,11 @@ struct APIClient {
         try JSONDecoder.server.decode(SessionDetail.self, from: try await get("sessions/\(id)"))
     }
 
+    /// The whole session as plain text (summary, words, all lines), to share.
+    func exportText(sessionId: Int) async throws -> Data {
+        try await get("sessions/\(sessionId)/export")
+    }
+
     /// Saved words from all sessions, newest first.
     func words() async throws -> [WordItem] {
         try JSONDecoder.server.decode([WordItem].self, from: try await get("words"))
