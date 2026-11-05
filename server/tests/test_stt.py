@@ -53,3 +53,21 @@ def test_not_audio_gives_clear_error(tmp_path):
     fake.write_text("this is not audio")
     with pytest.raises(AudioError, match="Could not read"):
         transcribe_file(fake)
+
+
+def test_offline_mode_gives_clear_message_for_missing_model(monkeypatch):
+    from dataclasses import replace
+
+    from app import stt
+
+    monkeypatch.setattr(
+        stt,
+        "settings",
+        replace(stt.settings, whisper_model="no-such-model-xyz", whisper_offline=True),
+    )
+    stt.get_model.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="is not on this Mac yet"):
+            stt.get_model()
+    finally:
+        stt.get_model.cache_clear()

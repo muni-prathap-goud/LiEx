@@ -1,7 +1,9 @@
 """Speech to text with faster-whisper. Runs on this Mac only.
 
 The model is loaded once and then reused.
-The first load downloads the model file (about 460 MB for small.en). After that it works offline.
+The first load downloads the model file (about 460 MB for small.en).
+With WHISPER_OFFLINE=true (the default), we only use the file already on this Mac,
+so the server never asks the internet about the model.
 """
 
 from functools import lru_cache
@@ -23,11 +25,21 @@ class AudioError(ValueError):
 @lru_cache(maxsize=1)
 def get_model() -> WhisperModel:
     """Load Whisper the first time. Return the same model after that."""
-    return WhisperModel(
-        settings.whisper_model,
-        device=settings.whisper_device,
-        compute_type=settings.whisper_compute_type,
-    )
+    try:
+        return WhisperModel(
+            settings.whisper_model,
+            device=settings.whisper_device,
+            compute_type=settings.whisper_compute_type,
+            local_files_only=settings.whisper_offline,
+        )
+    except Exception as error:
+        if settings.whisper_offline:
+            raise RuntimeError(
+                f"Whisper model {settings.whisper_model} is not on this Mac yet. "
+                "Set WHISPER_OFFLINE=false in server/.env, start the server once "
+                "to download it, then set it back to true."
+            ) from error
+        raise
 
 
 def load_audio_file(path: str | Path) -> np.ndarray:

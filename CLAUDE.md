@@ -47,7 +47,7 @@ Mac Mini
 |---|---|---|
 | Mac hardware | Mac Mini, Apple M4, 16 GB RAM | |
 | Server | Python 3.11+, FastAPI, uvicorn | |
-| Speech to text | faster-whisper, default `small.en` | VAD filter on. Word-level timestamps on. whisper.cpp is the fallback if speed is a problem. |
+| Speech to text | faster-whisper, default `small.en` | VAD filter on. Word-level timestamps on. `WHISPER_OFFLINE=true`: only the model file already on the Mac is used, so the server never goes to the internet. whisper.cpp is the fallback if speed is a problem. |
 | Language model | Ollama with `llama3.1:8b` (default) | Model name comes from `.env`, not hard-coded. |
 | Database | PostgreSQL 17 (Homebrew), driver `psycopg` 3 | Runs on the Mac, listens on `127.0.0.1` only. Databases: `listen` (real) and `listen_test` (tests). |
 | MCP | Official MCP Python SDK (`mcp`), streamable HTTP transport | |
