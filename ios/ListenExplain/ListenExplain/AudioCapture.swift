@@ -2,9 +2,15 @@ import AVFoundation
 
 enum CaptureError: LocalizedError {
     case noMic
+    case micBusy
 
     var errorDescription: String? {
-        "Cannot use the mic. Check Settings → Privacy & Security → Microphone."
+        switch self {
+        case .noMic:
+            "Cannot use the mic. Check Settings → Privacy & Security → Microphone."
+        case .micBusy:
+            "Another app or a call is using the mic. Close it and try again."
+        }
     }
 }
 
@@ -36,11 +42,24 @@ nonisolated final class AudioCapture: @unchecked Sendable {
 
     func start() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(
-            .playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .defaultToSpeaker]
-        )
-        try session.setActive(true)
-        try startEngine()
+        do {
+            try session.setCategory(
+                .playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .defaultToSpeaker]
+            )
+            // iOS says no here when a call or another app holds the mic.
+            try session.setActive(true)
+        } catch {
+            throw CaptureError.micBusy
+        }
+        do {
+            try startEngine()
+        } catch let error as CaptureError {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            throw error
+        } catch {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            throw CaptureError.micBusy
+        }
         running = true
         watchForChanges()
     }

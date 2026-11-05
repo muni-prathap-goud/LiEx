@@ -115,6 +115,18 @@ final class LiveModel {
                 throw LiveError.micNotAllowed
             }
             let api = try APIClient(serverURL: serverURL)
+
+            // Turn on the mic first. If iOS says no, we stop here, and no empty
+            // session is made on the Mac. Audio from now on waits in a small
+            // queue and is sent as soon as the connection is open.
+            sender.dropWaiting()
+            capture.onFrame = { [sender] data in sender.send(.data(data)) }
+            // The model lives as long as the app, so a strong reference is fine here.
+            capture.onPaused = { [self] paused in
+                Task { @MainActor in self.micPaused(paused) }
+            }
+            try capture.start()
+
             let id: Int
             if let saved {
                 // Load the lines from the Mac: it has every line, also ones the phone missed.
@@ -129,20 +141,13 @@ final class LiveModel {
             sessionId = id
 
             try await connect()
-
-            capture.onFrame = { [sender] data in sender.send(.data(data)) }
-            // The model lives as long as the app, so a strong reference is fine here.
-            capture.onPaused = { [self] paused in
-                Task { @MainActor in self.micPaused(paused) }
-            }
-            try capture.start()
             startedAt = saved?.startedAt ?? Date()
             phase = .listening
             unfinished = nil
             saveOpenSession()
         } catch {
             capture.stop()
-            closeSocket()
+            closeSocket()  // this also drops any waiting audio
             phase = .idle
             errorText = error.localizedDescription
         }
