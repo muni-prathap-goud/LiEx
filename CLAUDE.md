@@ -86,8 +86,10 @@ listen-and-explain/
 │  └─ .env.example
 ├─ ios/ListenExplain/     Xcode project (SwiftUI)
 └─ ops/
-   ├─ com.muni.listenexplain.plist   launchd service (python -m app.main)
-   └─ README.md                       install, restart, logs
+   ├─ com.muni.listenexplain.plist          launchd service (python -m app.main)
+   ├─ backup.sh                             daily pg_dump, keeps the newest 14
+   ├─ com.muni.listenexplain.backup.plist   runs backup.sh every day at 3:00
+   └─ README.md                             install, restart, logs, backup, restore
 ```
 
 ## Database

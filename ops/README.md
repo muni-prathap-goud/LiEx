@@ -63,6 +63,61 @@ launchctl bootout gui/$(id -u)/com.muni.listenexplain
 rm ~/Library/LaunchAgents/com.muni.listenexplain.plist
 ```
 
+## Daily backup
+
+`backup.sh` saves the `listen` database to `~/Backups/ListenExplain/listen-YYYY-MM-DD.dump`.
+`com.muni.listenexplain.backup.plist` runs it every day at 3:00. The newest 14 backups are kept.
+
+- Each backup is checked (`pg_restore --list`) before it gets its real name.
+- Only my Mac user can read the folder. FileVault encrypts the disk.
+- The backups are on the same disk as the database. For a disk failure, copy the folder to an external drive now and then. Never to a cloud folder (no iCloud Drive, no Dropbox).
+- Log: `~/Library/Logs/ListenExplain/backup.log`.
+
+Install (one time):
+
+```
+cp ~/Projects/listen-and-explain/ops/com.muni.listenexplain.backup.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.muni.listenexplain.backup.plist
+```
+
+Make a backup now (also a good test):
+
+```
+launchctl kickstart gui/$(id -u)/com.muni.listenexplain.backup
+```
+
+```
+ls -lh ~/Backups/ListenExplain
+cat ~/Library/Logs/ListenExplain/backup.log
+```
+
+### Check a backup (safe: uses a new, separate database)
+
+Put the date of the backup in `FILE`:
+
+```
+export PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"
+FILE=~/Backups/ListenExplain/listen-2026-11-05.dump
+createdb -h 127.0.0.1 listen_restore_check
+pg_restore --no-owner -h 127.0.0.1 -d listen_restore_check "$FILE"
+psql -h 127.0.0.1 -d listen_restore_check -c "SELECT count(*) FROM lines;"
+dropdb -h 127.0.0.1 listen_restore_check
+```
+
+### Restore for real (this REPLACES the database)
+
+Only if the real database is lost or broken. Stop the server first.
+
+```
+export PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"
+FILE=~/Backups/ListenExplain/listen-2026-11-05.dump
+launchctl bootout gui/$(id -u)/com.muni.listenexplain
+dropdb -h 127.0.0.1 listen
+createdb -h 127.0.0.1 -O listen listen
+pg_restore --no-owner --role=listen -h 127.0.0.1 -d listen "$FILE"
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.muni.listenexplain.plist
+```
+
 ## After a power cut
 
 FileVault is on, so the Mac waits at the login screen until I type my password.

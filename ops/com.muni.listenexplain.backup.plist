@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Backs up the "listen" database every day at 3:00. Keeps the newest 14.
+  If the Mac is asleep at 3:00, it runs when the Mac wakes up.
+  Install and restore: see ops/README.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.muni.listenexplain.backup</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/muniprathapmurari/Projects/listen-and-explain/ops/backup.sh</string>
+  </array>
+
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/Users/muniprathapmurari/Library/Logs/ListenExplain/backup.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/muniprathapmurari/Library/Logs/ListenExplain/backup.log</string>
+</dict>
+</plist>
