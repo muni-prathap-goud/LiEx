@@ -1,0 +1,84 @@
+import Foundation
+
+/// The answer from GET /health. Each part is "ok" or a message that says what is wrong.
+struct Health: Decodable {
+    let status: String
+    let whisper: String
+    let ollama: String
+    let database: String
+
+    var isOK: Bool { status == "ok" }
+}
+
+enum APIError: LocalizedError {
+    case badAddress
+    case cannotConnect
+    case server(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .badAddress:
+            return "The server address is not right. It should start with https://"
+        case .cannotConnect:
+            return "Cannot reach the Mac. Is Tailscale on? Is the server running?"
+        case .server(let message):
+            return message
+        }
+    }
+}
+
+/// Talks to the server on the Mac Mini.
+struct APIClient {
+    let baseURL: URL
+
+    init(serverURL: String) throws {
+        let text = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: text),
+              url.scheme == "https" || url.scheme == "http",
+              url.host() != nil
+        else {
+            throw APIError.badAddress
+        }
+        baseURL = url
+    }
+
+    /// Check that Whisper, Ollama and the database are ready.
+    func health() async throws -> Health {
+        // The server sends the same shape when something is wrong (status 503),
+        // so we read the body in both cases.
+        let data = try await get("health", okStatus: [200, 503])
+        return try JSONDecoder().decode(Health.self, from: data)
+    }
+
+    // MARK: - Small helpers
+
+    private func get(_ path: String, okStatus: Set<Int> = [200]) async throws -> Data {
+        var request = URLRequest(url: baseURL.appending(path: path))
+        request.timeoutInterval = 10
+        return try await send(request, okStatus: okStatus)
+    }
+
+    private func send(_ request: URLRequest, okStatus: Set<Int>) async throws -> Data {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch is URLError {
+            throw APIError.cannotConnect
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard okStatus.contains(status) else {
+            throw APIError.server(Self.message(from: data, status: status))
+        }
+        return data
+    }
+
+    /// FastAPI sends errors as {"detail": "..."}. Show that text if we can.
+    private static func message(from data: Data, status: Int) -> String {
+        struct Detail: Decodable { let detail: String }
+        if let detail = try? JSONDecoder().decode(Detail.self, from: data) {
+            return detail.detail
+        }
+        return "The server gave an error (status \(status))."
+    }
+}

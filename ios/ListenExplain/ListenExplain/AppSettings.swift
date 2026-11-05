@@ -1,0 +1,14 @@
+import Foundation
+
+/// Names of the settings we save on the phone (used with @AppStorage).
+enum SettingsKey {
+    static let serverURL = "serverURL"
+    static let keepScreenOn = "keepScreenOn"
+}
+
+/// Values we use until the user changes them in Settings.
+enum DefaultSettings {
+    /// The Mac Mini on the private Tailscale network. Only my own devices can open it.
+    static let serverURL = "https://your-mac.your-tailnet.ts.net"
+    static let keepScreenOn = true
+}

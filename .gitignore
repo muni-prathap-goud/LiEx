@@ -14,3 +14,8 @@ data/*
 
 # macOS
 .DS_Store
+
+# Xcode: personal window settings and build output
+xcuserdata/
+DerivedData/
+build/
