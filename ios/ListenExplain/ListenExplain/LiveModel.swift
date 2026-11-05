@@ -1,0 +1,278 @@
+import AVFoundation
+import Foundation
+import Observation
+
+/// One line of text from the server.
+struct LiveLine: Identifiable, Decodable, Equatable {
+    let id: Int
+    let start: Double
+    let end: Double
+    let text: String
+}
+
+enum LiveError: LocalizedError {
+    case micNotAllowed
+
+    var errorDescription: String? {
+        "The app may not use the mic. Allow it in Settings → Privacy & Security → Microphone."
+    }
+}
+
+/// The live session: mic → WebSocket → lines.
+///
+/// Steps: Listen → new session on the server → open the WebSocket → start the mic.
+/// Stop → stop the mic (send the last piece) → send {"type":"stop"} → the server sends
+/// the last lines and closes.
+@Observable
+final class LiveModel {
+    enum Phase: Equatable {
+        case idle, starting, listening, stopping
+    }
+
+    private(set) var phase: Phase = .idle
+    private(set) var lines: [LiveLine] = []
+    private(set) var sessionId: Int?
+    private(set) var startedAt: Date?
+    /// A short note under the Recording bar: reconnecting, paused by a call, and so on.
+    private(set) var notice: String?
+    var errorText: String?
+
+    private let capture = AudioCapture()
+    private let sender = FrameSender()
+    private var api: APIClient?
+    private var socket: URLSessionWebSocketTask?
+    private var stopTimeout: Task<Void, Never>?
+
+    static let reconnectTries = 3
+
+    // MARK: - Listen
+
+    func start(serverURL: String) async {
+        guard phase == .idle else { return }
+        phase = .starting
+        errorText = nil
+        notice = nil
+        do {
+            guard await AVAudioApplication.requestRecordPermission() else {
+                throw LiveError.micNotAllowed
+            }
+            let api = try APIClient(serverURL: serverURL)
+            let title = "iPhone " + Date().formatted(date: .abbreviated, time: .shortened)
+            let id = try await api.startSession(title: title)
+            self.api = api
+            sessionId = id
+            lines = []
+
+            try await connect()
+
+            capture.onFrame = { [sender] data in sender.send(.data(data)) }
+            // The model lives as long as the app, so a strong reference is fine here.
+            capture.onPaused = { [self] paused in
+                Task { @MainActor in self.micPaused(paused) }
+            }
+            try capture.start()
+            startedAt = Date()
+            phase = .listening
+        } catch {
+            capture.stop()
+            closeSocket()
+            phase = .idle
+            errorText = error.localizedDescription
+        }
+    }
+
+    // MARK: - Stop
+
+    func stop() {
+        guard phase == .listening else { return }
+        phase = .stopping
+        notice = "Saving the last lines…"
+        capture.stop()  // this sends the last piece of audio
+
+        guard socket != nil else {
+            finish()
+            return
+        }
+        sender.send(.string(#"{"type":"stop"}"#))
+        // The server closes the connection when it is done. Wait at most 30 s.
+        stopTimeout = Task {
+            try? await Task.sleep(for: .seconds(30))
+            if phase == .stopping { closeSocket() }
+        }
+    }
+
+    private func finish() {
+        stopTimeout?.cancel()
+        stopTimeout = nil
+        closeSocket()
+        phase = .idle
+        notice = nil
+        startedAt = nil
+    }
+
+    // MARK: - WebSocket
+
+    private func connect() async throws {
+        guard let api, let sessionId else { return }
+        var request = URLRequest(url: api.listenURL(sessionId: sessionId))
+        request.timeoutInterval = 10
+        let task = URLSession.shared.webSocketTask(with: request)
+        task.resume()
+        try await task.ping()  // wait until the connection is really open
+        socket = task
+        sender.use(task)
+        Task { await receive(from: task) }
+    }
+
+    private func closeSocket() {
+        sender.use(nil)
+        sender.dropWaiting()
+        socket?.cancel(with: .normalClosure, reason: nil)
+        socket = nil
+    }
+
+    private func receive(from task: URLSessionWebSocketTask) async {
+        while true {
+            do {
+                let message = try await task.receive()
+                if case .string(let text) = message {
+                    handle(text)
+                }
+            } catch {
+                await connectionEnded(task)
+                return
+            }
+        }
+    }
+
+    private func handle(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let frame = try? JSONDecoder().decode(ServerFrame.self, from: data)
+        else { return }
+
+        switch frame.type {
+        case "line":
+            if let id = frame.id, let start = frame.start, let end = frame.end,
+               let text = frame.text, !lines.contains(where: { $0.id == id }) {
+                lines.append(LiveLine(id: id, start: start, end: end, text: text))
+            }
+        case "error":
+            errorText = frame.message
+        default:
+            break
+        }
+    }
+
+    private func connectionEnded(_ task: URLSessionWebSocketTask) async {
+        guard task === socket else { return }  // an old connection; ignore it
+        socket = nil
+        sender.use(nil)  // audio waits in a small queue until we are back
+
+        if phase == .stopping {
+            finish()  // the normal end after Stop
+            return
+        }
+        guard phase == .listening else { return }
+        await reconnect()
+    }
+
+    /// The connection dropped while listening. Try again: 3 times, 1 second apart.
+    private func reconnect() async {
+        for attempt in 1...Self.reconnectTries {
+            notice = "Connection lost. Trying again (\(attempt) of \(Self.reconnectTries))…"
+            try? await Task.sleep(for: .seconds(1))
+            guard phase == .listening else { return }
+            do {
+                try await connect()
+                notice = nil
+                await reloadLines()
+                return
+            } catch {
+                continue
+            }
+        }
+        // All tries failed. Stop listening. The lines so far are saved on the Mac.
+        capture.stop()
+        finish()
+        errorText = "Lost the connection to the Mac. The lines so far are saved."
+    }
+
+    /// After a reconnect, the server may have saved lines we did not get. Load them all.
+    private func reloadLines() async {
+        guard let api, let sessionId,
+              let saved = try? await api.lines(sessionId: sessionId)
+        else { return }
+        let known = Set(lines.map(\.id))
+        let missing = saved.filter { !known.contains($0.id) }
+        lines = (lines + missing).sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+
+    // MARK: - Phone calls
+
+    private func micPaused(_ paused: Bool) {
+        guard phase == .listening else { return }
+        notice = paused ? "Paused: a call or another app is using the mic." : nil
+    }
+}
+
+/// A frame from the server: {"type":"line",...} or {"type":"error",...}.
+private struct ServerFrame: Decodable {
+    let type: String
+    let id: Int?
+    let start: Double?
+    let end: Double?
+    let text: String?
+    let message: String?
+}
+
+/// Sends messages on the WebSocket. The mic calls this from its own audio thread.
+///
+/// While there is no connection (for example, during a reconnect), audio waits
+/// in a small queue (up to 30 s) and is sent when we are connected again.
+nonisolated final class FrameSender: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionWebSocketTask?
+    private var waiting: [URLSessionWebSocketTask.Message] = []
+    private let maxWaiting = 60  // 60 × 0.5 s = 30 s
+
+    func use(_ task: URLSessionWebSocketTask?) {
+        lock.withLock {
+            self.task = task
+            guard let task else { return }
+            for message in waiting {
+                task.send(message) { _ in }
+            }
+            waiting = []
+        }
+    }
+
+    func send(_ message: URLSessionWebSocketTask.Message) {
+        lock.withLock {
+            if let task {
+                task.send(message) { _ in }
+            } else {
+                waiting.append(message)
+                if waiting.count > maxWaiting { waiting.removeFirst() }
+            }
+        }
+    }
+
+    func dropWaiting() {
+        lock.withLock { waiting = [] }
+    }
+}
+
+extension URLSessionWebSocketTask {
+    /// Wait for one ping answer. If it comes, the connection is open.
+    nonisolated func ping() async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            sendPing { error in
+                if let error {
+                    done.resume(throwing: error)
+                } else {
+                    done.resume()
+                }
+            }
+        }
+    }
+}

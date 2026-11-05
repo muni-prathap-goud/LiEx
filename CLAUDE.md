@@ -303,6 +303,7 @@ Finish each phase, test it, and wait for me before starting the next.
 - **Auto speaker detection** (speechbrain or pyannote.audio). v1 has the column and a hand-tag UI; v2 fills it automatically.
 - **Speaking coach mode:** app listens to me (not others), gives grammar tips, filler-word counts, pronunciation hints. Uses Ollama for grammar + a separate tool (likely a pronunciation model) for sound-level feedback. Same local-only rules.
 - **Capture online meetings and calls.** iOS gives the mic to a phone call, and no app can record the call (found in a test on 2026-11-04). Options: capture the Mac's own sound (meeting app on the Mac Mini), share a Chrome tab's sound (meeting on another laptop), or put the call on speaker and let a second device listen. After a call: iPhone call recording (iOS 18.1+) → upload to `/transcribe`.
+- **Safe audio on a weak network.** Found in a test on 2026-11-04: in Airplane mode, the iPhone kept "sending" audio and got no error, so words were lost with no warning. Plan: a ping every 2 s; warn after 4 s with no answer; keep unconfirmed audio on the phone and send it after reconnect; after the 3 quick tries, keep trying every 5 s (keep up to 10 min of audio).
 - **"Explain differently" button:** regenerates the explanation with a simpler prompt when the first one is unclear.
 - **LLM transcript clean-up before summary:** one extra pass to fix small Whisper errors before summarizing.
 

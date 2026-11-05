@@ -50,12 +50,43 @@ struct APIClient {
         return try JSONDecoder().decode(Health.self, from: data)
     }
 
+    /// Start a new session. Returns its id.
+    func startSession(title: String) async throws -> Int {
+        struct Answer: Decodable { let id: Int }
+        let data = try await post("sessions", json: ["title": title])
+        return try JSONDecoder().decode(Answer.self, from: data).id
+    }
+
+    /// All saved lines of a session (used after a reconnect, to fill any gap).
+    func lines(sessionId: Int) async throws -> [LiveLine] {
+        struct Answer: Decodable { let lines: [LiveLine] }
+        let data = try await get("sessions/\(sessionId)")
+        return try JSONDecoder().decode(Answer.self, from: data).lines
+    }
+
+    /// The WebSocket address for live audio: https → wss.
+    func listenURL(sessionId: Int) -> URL {
+        let url = baseURL.appending(path: "listen/\(sessionId)")
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        parts.scheme = baseURL.scheme == "https" ? "wss" : "ws"
+        return parts.url!
+    }
+
     // MARK: - Small helpers
 
     private func get(_ path: String, okStatus: Set<Int> = [200]) async throws -> Data {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.timeoutInterval = 10
         return try await send(request, okStatus: okStatus)
+    }
+
+    private func post(_ path: String, json: [String: String]) async throws -> Data {
+        var request = URLRequest(url: baseURL.appending(path: path))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: json)
+        return try await send(request, okStatus: [200])
     }
 
     private func send(_ request: URLRequest, okStatus: Set<Int>) async throws -> Data {

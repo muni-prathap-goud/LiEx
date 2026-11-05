@@ -4,7 +4,7 @@ import SwiftUI
 struct ContentView: View {
     var body: some View {
         TabView {
-            ComingSoon(title: "Live", text: "Listen and Stop come in step 3.")
+            LiveView()
                 .tabItem { Label("Live", systemImage: "waveform") }
 
             ComingSoon(title: "History", text: "Old sessions come in step 5.")
