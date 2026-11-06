@@ -168,13 +168,43 @@ def summarize(
     chunks = split_into_chunks(lines, settings.summary_chunk_words)
     if len(chunks) == 1:
         prompt = build_summary_prompt(chunks[0], starred_lines)
-        return generate(prompt, client, SUMMARY_TEMPERATURE)
+        return drop_extra_none(generate(prompt, client, SUMMARY_TEMPERATURE))
     small = [
         generate(build_chunk_prompt(chunk), client, SUMMARY_TEMPERATURE)
         for chunk in chunks
     ]
     prompt = build_combine_prompt(small, starred_lines)
-    return generate(prompt, client, SUMMARY_TEMPERATURE)
+    return drop_extra_none(generate(prompt, client, SUMMARY_TEMPERATURE))
+
+
+def drop_extra_none(summary: str) -> str:
+    """Remove a "None." point from a section that also has real points.
+
+    The model sometimes writes both: "- Order the new chairs." and "- None."
+    A section with only "None." keeps it. A section starts at a **bold** line.
+    """
+    sections: list[list[str]] = [[]]
+    for line in summary.strip().split("\n"):
+        if line.strip().startswith("**"):
+            sections.append([])
+        sections[-1].append(line)
+
+    def is_point(line: str) -> bool:
+        return line.lstrip().startswith(
+            ("-", "*", "•")
+        ) and not line.strip().startswith("**")
+
+    def is_none(line: str) -> bool:
+        return is_point(line) and line.lstrip("-*• ").strip().lower() == "none."
+
+    out = []
+    for lines in sections:
+        if any(is_none(x) for x in lines) and any(
+            is_point(x) and not is_none(x) for x in lines
+        ):
+            lines = [x for x in lines if not is_none(x)]
+        out += lines
+    return "\n".join(out)
 
 
 # ---------- Words ----------

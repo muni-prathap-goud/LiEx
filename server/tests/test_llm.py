@@ -415,3 +415,23 @@ def test_extract_words_drops_long_phrases():
         lines, client=words_client([json.dumps({"words": items})], sent)
     )
     assert [w["phrase"] for w in words] == ["as of now"]
+
+
+# ---------- drop_extra_none ----------
+
+
+def test_drop_extra_none_only_where_there_are_real_points():
+    summary = (
+        "**Team lunch**\n- It is on May 3rd.\n\n"
+        "**Decisions**\n- None.\n"
+        "**To do**\n- Order the new chairs (Tom).\n- None."
+    )
+    assert llm.drop_extra_none(summary) == (
+        "**Team lunch**\n- It is on May 3rd.\n\n"
+        "**Decisions**\n- None.\n"
+        "**To do**\n- Order the new chairs (Tom)."
+    )
+
+
+def test_drop_extra_none_keeps_plain_none_text():
+    assert llm.drop_extra_none("**To do**\nNone.") == "**To do**\nNone."
