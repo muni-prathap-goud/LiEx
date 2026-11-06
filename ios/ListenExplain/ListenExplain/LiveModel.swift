@@ -22,7 +22,7 @@ struct LiveLine: Identifiable, Codable, Equatable {
         self.text = text
     }
 
-    /// Live "line" frames have no speaker or star. GET /sessions/{id} has both.
+    /// Live "line" frames have a speaker but no star. GET /sessions/{id} has both.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
@@ -65,8 +65,16 @@ final class LiveModel {
     /// The session that just ended. The Live tab links to its summary.
     private(set) var lastSessionId: Int?
 
+    /// Gray text: the words being said right now, before the Mac sends the line.
+    private(set) var previewText = ""
+
     private let capture = AudioCapture()
+    private let preview = LivePreview()
     private let sender = FrameSender()
+    // To find the phone time of a Mac line: the Mac counts session time from the
+    // audio it got. Its first audio is the first audio of the mic (it waited in a queue).
+    private var micStartedAt = Date()
+    private var macTimeAtFirstAudio = 0.0
     private var api: APIClient?
     private var socket: URLSessionWebSocketTask?
     private var stopTimeout: Task<Void, Never>?
@@ -115,6 +123,7 @@ final class LiveModel {
                 throw LiveError.micNotAllowed
             }
             let api = try APIClient(serverURL: serverURL)
+            let previewOn = await preview.isReady()
 
             // Turn on the mic first. If iOS says no, we stop here, and no empty
             // session is made on the Mac. Audio from now on waits in a small
@@ -125,9 +134,20 @@ final class LiveModel {
             capture.onPaused = { [self] paused in
                 Task { @MainActor in self.micPaused(paused) }
             }
+            if previewOn {
+                capture.onSamples = { [preview] samples, time in preview.add(samples, at: time) }
+                preview.onText = { [self] text in
+                    Task { @MainActor in self.previewText = text }
+                }
+                preview.start()
+            } else {
+                capture.onSamples = nil
+            }
+            micStartedAt = Date()
             try capture.start()
 
             let id: Int
+            let sessionZero = saved?.startedAt ?? Date()  // when the Mac's clock starts
             if let saved {
                 // Load the lines from the Mac: it has every line, also ones the phone missed.
                 id = saved.sessionId
@@ -141,12 +161,15 @@ final class LiveModel {
             sessionId = id
 
             try await connect()
+            // The Mac gives the first audio the time "now, since the session began".
+            macTimeAtFirstAudio = Date().timeIntervalSince(sessionZero)
             startedAt = saved?.startedAt ?? Date()
             phase = .listening
             unfinished = nil
             saveOpenSession()
         } catch {
             capture.stop()
+            preview.stop()
             closeSocket()  // this also drops any waiting audio
             phase = .idle
             errorText = error.localizedDescription
@@ -160,6 +183,7 @@ final class LiveModel {
         phase = .stopping
         notice = "Saving the last lines…"
         capture.stop()  // this sends the last piece of audio
+        preview.stop()
 
         guard socket != nil else {
             finish()
@@ -181,6 +205,7 @@ final class LiveModel {
         phase = .idle
         notice = nil
         startedAt = nil
+        previewText = ""
         if keepOpen {
             unfinished = OpenSessionStore.load()
         } else {
@@ -248,8 +273,12 @@ final class LiveModel {
         case "line":
             if let id = frame.id, let start = frame.start, let end = frame.end,
                let text = frame.text, !lines.contains(where: { $0.id == id }) {
-                lines.append(LiveLine(id: id, start: start, end: end, text: text))
+                var line = LiveLine(id: id, start: start, end: end, text: text)
+                line.speaker = frame.speaker
+                lines.append(line)
                 saveOpenSession()
+                // The gray text up to this point is now a real line. Keep only what came after.
+                preview.restart(from: micStartedAt.addingTimeInterval(end - macTimeAtFirstAudio))
             }
         case "error":
             errorText = frame.message
@@ -288,6 +317,7 @@ final class LiveModel {
         }
         // All tries failed. Stop listening. The lines so far are saved on the Mac.
         capture.stop()
+        preview.stop()
         finish(keepOpen: true)
         errorText = "Lost the connection to the Mac. The lines so far are saved."
     }
@@ -344,6 +374,31 @@ final class LiveModel {
         }
     }
 
+    /// Star a whole turn. If any line of it has a star, all stars are removed instead.
+    func toggleStar(turn: Turn) async {
+        let current = turn.lines.compactMap { line in lines.first { $0.id == line.id } }
+        let targets = current.contains(where: \.starred) ? current.filter(\.starred) : current
+        for line in targets { await toggleStar(line.id) }
+    }
+
+    /// Tag who said every line of a turn. nil removes the tag.
+    func setSpeaker(_ name: String?, for turn: Turn) async {
+        for line in turn.lines { await setSpeaker(name, for: line.id) }
+    }
+
+    /// Give one speaker a new name on all lines. New lines of that voice get it too.
+    func renameSpeaker(_ old: String, to name: String) async {
+        let new = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let api, let sessionId, !new.isEmpty, new != old else { return }
+        do {
+            try await api.renameSpeaker(sessionId: sessionId, from: old, to: new)
+            for i in lines.indices where lines[i].speaker == old { lines[i].speaker = new }
+            saveOpenSession()
+        } catch {
+            errorText = "Could not save the name. " + error.localizedDescription
+        }
+    }
+
     // MARK: - Phone calls
 
     private func micPaused(_ paused: Bool) {
@@ -359,6 +414,7 @@ private struct ServerFrame: Decodable {
     let start: Double?
     let end: Double?
     let text: String?
+    let speaker: String?  // "Speaker 1", from the voice
     let message: String?
 }
 

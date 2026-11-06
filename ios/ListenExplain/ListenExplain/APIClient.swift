@@ -104,6 +104,11 @@ struct APIClient {
         _ = try await post("lines/\(lineId)/speaker", json: ["speaker": speaker ?? ""])
     }
 
+    /// Give one speaker a new name on all lines of a session: "Speaker 1" → "John".
+    func renameSpeaker(sessionId: Int, from old: String, to new: String) async throws {
+        _ = try await post("sessions/\(sessionId)/speakers/rename", json: ["old": old, "new": new])
+    }
+
     /// Explain a line. The answer comes in pieces; onText gets each piece at once.
     /// more = true uses the 15 lines before it and replaces the saved answer.
     /// Returns true if the answer came from the cache.

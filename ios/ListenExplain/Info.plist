@@ -7,5 +7,8 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!-- Live preview text. Apple speech recognition is used ON THE PHONE ONLY. -->
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Shows the words live while people talk. This runs only on your iPhone. Nothing is sent to Apple. Your Mac still makes the saved lines.</string>
 </dict>
 </plist>

@@ -84,6 +84,10 @@ struct SessionDetailView: View {
     @State private var errorText: String?
     @State private var explaining: LiveLine?
     @State private var exportFile: URL?
+    @State private var renaming: String?  // the speaker name to change everywhere
+    @State private var picking: Turn?  // a turn with many sentences: pick one
+    @State private var explainNext: LiveLine?
+    @State private var newName = ""
 
     var body: some View {
         List {
@@ -108,7 +112,15 @@ struct SessionDetailView: View {
                     if lines.isEmpty {
                         Text("No lines in this session.").foregroundStyle(.secondary)
                     }
-                    ForEach(lines) { line in row(line) }
+                    ForEach(makeTurns(lines)) { turn in
+                        TurnBubble(turn: turn, onStar: { Task { await toggleStar(turn: turn) } })
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if turn.lines.count == 1 { explaining = turn.lines[0] } else { picking = turn }
+                            }
+                            .contextMenu { renameMenu(turn.speaker) }
+                            .listRowSeparator(.hidden)
+                    }
                 }
 
                 Section("Words") {
@@ -144,6 +156,30 @@ struct SessionDetailView: View {
         .task(id: detail?.summaryStatus) { await waitForSummary() }
         .sheet(item: $explaining) { line in
             ExplainSheet(line: line)
+        }
+        .sheet(item: $picking, onDismiss: {
+            if let line = explainNext {
+                explainNext = nil
+                explaining = line
+            }
+        }) { turn in
+            let ids = Set(turn.lines.map(\.id))
+            TurnSheet(
+                lines: lines.filter { ids.contains($0.id) },
+                onExplain: { explainNext = $0 },
+                onStar: { line in Task { await toggleStar(line.id) } }
+            )
+        }
+        .alert("New name for “\(renaming ?? "")”", isPresented: renamingShown) {
+            TextField("Name", text: $newName)
+            Button("Save") {
+                if let old = renaming {
+                    Task { await rename(old, to: newName) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All lines of this speaker get the new name.")
         }
     }
 
@@ -194,10 +230,49 @@ struct SessionDetailView: View {
         }
     }
 
-    private func row(_ line: LiveLine) -> some View {
-        LineRow(line: line, onStar: { Task { await toggleStar(line.id) } })
-            .contentShape(Rectangle())
-            .onTapGesture { explaining = line }
+    private func row(_ line: LiveLine, startsBlock: Bool = true) -> some View {
+        LineRow(
+            line: line,
+            startsBlock: startsBlock,
+            onStar: { Task { await toggleStar(line.id) } }
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { explaining = line }
+        .contextMenu { renameMenu(line.speaker) }
+    }
+
+    @ViewBuilder
+    private func renameMenu(_ speaker: String?) -> some View {
+        if let speaker {
+            Button("Rename “\(speaker)” everywhere…", systemImage: "person.2") {
+                newName = ""
+                renaming = speaker
+            }
+        }
+    }
+
+    /// Star a whole turn. If any line of it has a star, all stars are removed instead.
+    private func toggleStar(turn: Turn) async {
+        let current = turn.lines.compactMap { line in lines.first { $0.id == line.id } }
+        let targets = current.contains(where: \.starred) ? current.filter(\.starred) : current
+        for line in targets { await toggleStar(line.id) }
+    }
+
+    private var renamingShown: Binding<Bool> {
+        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
+    }
+
+    /// "Speaker 1" → "John" on all lines of this session.
+    private func rename(_ old: String, to name: String) async {
+        let new = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !new.isEmpty, new != old else { return }
+        do {
+            try await APIClient(serverURL: serverURL)
+                .renameSpeaker(sessionId: sessionId, from: old, to: new)
+            await load()
+        } catch {
+            errorText = "Could not save the name. " + error.localizedDescription
+        }
     }
 
     private func load() async {

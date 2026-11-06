@@ -6,8 +6,11 @@ struct LiveView: View {
     @AppStorage(SettingsKey.keepScreenOn) private var keepScreenOn = DefaultSettings.keepScreenOn
 
     @State private var explaining: LiveLine?
-    @State private var naming: LiveLine?
+    @State private var naming: Turn?
+    @State private var picking: Turn?  // a turn with many sentences: pick one
+    @State private var explainNext: LiveLine?
     @State private var newName = ""
+    @State private var renaming: String?  // the speaker name to change everywhere
 
     var body: some View {
         NavigationStack {
@@ -32,14 +35,22 @@ struct LiveView: View {
 
                 LinesList(
                     lines: model.lines,
+                    preview: model.previewText,
                     isListening: model.phase == .listening,
                     names: nameChoices,
-                    onTap: { explaining = $0 },
-                    onStar: { line in Task { await model.toggleStar(line.id) } },
-                    onName: { name, line in Task { await model.setSpeaker(name, for: line.id) } },
-                    onNewName: { line in
+                    onTap: { turn in
+                        // One sentence: explain it. More: pick a sentence first.
+                        if turn.lines.count == 1 { explaining = turn.lines[0] } else { picking = turn }
+                    },
+                    onStar: { turn in Task { await model.toggleStar(turn: turn) } },
+                    onName: { name, turn in Task { await model.setSpeaker(name, for: turn) } },
+                    onNewName: { turn in
                         newName = ""
-                        naming = line
+                        naming = turn
+                    },
+                    onRename: { speaker in
+                        newName = ""
+                        renaming = speaker
                     }
                 )
 
@@ -59,14 +70,39 @@ struct LiveView: View {
         .sheet(item: $explaining) { line in
             ExplainSheet(line: line)
         }
+        .sheet(item: $picking, onDismiss: {
+            // Open Explain only after the pick sheet is gone (one sheet at a time).
+            if let line = explainNext {
+                explainNext = nil
+                explaining = line
+            }
+        }) { turn in
+            let ids = Set(turn.lines.map(\.id))
+            TurnSheet(
+                lines: model.lines.filter { ids.contains($0.id) },
+                onExplain: { explainNext = $0 },
+                onStar: { line in Task { await model.toggleStar(line.id) } }
+            )
+        }
         .alert("Who said this?", isPresented: namingShown) {
             TextField("Name", text: $newName)
             Button("Save") {
-                if let line = naming {
-                    Task { await model.setSpeaker(newName, for: line.id) }
+                if let turn = naming {
+                    Task { await model.setSpeaker(newName, for: turn) }
                 }
             }
             Button("Cancel", role: .cancel) {}
+        }
+        .alert("New name for “\(renaming ?? "")”", isPresented: renamingShown) {
+            TextField("Name", text: $newName)
+            Button("Save") {
+                if let old = renaming {
+                    Task { await model.renameSpeaker(old, to: newName) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All lines of this speaker get the new name.")
         }
         .onChange(of: model.phase) { _, phase in
             // Keep the screen on while listening, if the setting is on.
@@ -81,6 +117,10 @@ struct LiveView: View {
 
     private var namingShown: Binding<Bool> {
         Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })
+    }
+
+    private var renamingShown: Binding<Bool> {
+        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
     }
 
     @ViewBuilder
@@ -215,15 +255,17 @@ private struct RecordingBar: View {
 
 private struct LinesList: View {
     let lines: [LiveLine]
+    let preview: String
     let isListening: Bool
     let names: [String]
-    let onTap: (LiveLine) -> Void
-    let onStar: (LiveLine) -> Void
-    let onName: (String?, LiveLine) -> Void
-    let onNewName: (LiveLine) -> Void
+    let onTap: (Turn) -> Void
+    let onStar: (Turn) -> Void
+    let onName: (String?, Turn) -> Void
+    let onNewName: (Turn) -> Void
+    let onRename: (String) -> Void
 
     var body: some View {
-        if lines.isEmpty {
+        if lines.isEmpty && preview.isEmpty {
             ContentUnavailableView(
                 isListening ? "Listening…" : "No lines yet",
                 systemImage: isListening ? "waveform" : "mic",
@@ -234,55 +276,101 @@ private struct LinesList: View {
                 )
             )
         } else {
+            let turns = makeTurns(lines)
             ScrollViewReader { proxy in
-                List(lines) { line in
-                    LineRow(line: line, onStar: { onStar(line) })
-                        .contentShape(Rectangle())
-                        .onTapGesture { onTap(line) }
-                        .contextMenu { nameMenu(for: line) }
-                        .id(line.id)
-                }
-                .listStyle(.plain)
-                .onChange(of: lines.count) {
-                    // Show the newest line.
-                    if let last = lines.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                List {
+                    ForEach(turns) { turn in
+                        TurnBubble(turn: turn, onStar: { onStar(turn) })
+                            .contentShape(Rectangle())
+                            .onTapGesture { onTap(turn) }
+                            .contextMenu { nameMenu(for: turn) }
+                            .listRowSeparator(.hidden)
+                            .id(turn.id)
+                    }
+                    if !preview.isEmpty {
+                        PreviewBubble(text: preview)
+                            .listRowSeparator(.hidden)
+                            .id(PreviewBubble.rowId)
                     }
                 }
+                .listStyle(.plain)
+                .onChange(of: lines.count) { scrollToEnd(proxy, turns) }
+                .onChange(of: preview) { scrollToEnd(proxy, turns) }
             }
+        }
+    }
+
+    /// Show the newest text: the gray preview if there is one, else the last turn.
+    private func scrollToEnd(_ proxy: ScrollViewProxy, _ turns: [Turn]) {
+        if !preview.isEmpty {
+            proxy.scrollTo(PreviewBubble.rowId, anchor: .bottom)
+        } else if let last = turns.last {
+            withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
         }
     }
 }
 
+/// The words being said right now (from the phone, before the Mac sends the line).
+/// Gray, because they can still change.
+struct PreviewBubble: View {
+    static let rowId = -1  // real line ids are never negative
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Speaking…", systemImage: "waveform")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .symbolEffect(.variableColor.iterative)
+            Text(text)
+                .italic()
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4]))
+                )
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 extension LinesList {
-    /// The long-press menu: pick who said this line.
+    /// The long-press menu: pick who said this turn.
     @ViewBuilder
-    func nameMenu(for line: LiveLine) -> some View {
+    func nameMenu(for turn: Turn) -> some View {
         Section("Who said this?") {
             ForEach(names, id: \.self) { name in
                 Button {
-                    onName(name, line)
+                    onName(name, turn)
                 } label: {
-                    if line.speaker == name {
+                    if turn.speaker == name {
                         Label(name, systemImage: "checkmark")
                     } else {
                         Text(name)
                     }
                 }
             }
-            Button("New name…", systemImage: "person.badge.plus") { onNewName(line) }
-            if line.speaker != nil {
+            Button("New name…", systemImage: "person.badge.plus") { onNewName(turn) }
+            if let speaker = turn.speaker {
+                Button("Rename “\(speaker)” everywhere…", systemImage: "person.2") {
+                    onRename(speaker)
+                }
                 Button("Remove name", systemImage: "person.slash", role: .destructive) {
-                    onName(nil, line)
+                    onName(nil, turn)
                 }
             }
         }
     }
 }
 
-/// One line: time, speaker (if tagged), text, and a star button. Also used in History.
+/// One line: time, text, and a star button. Also used in History.
+/// Lines of the same speaker in a row form one block: the name shows only on the
+/// first line, and a colored bar on the left joins them.
 struct LineRow: View {
     let line: LiveLine
+    var startsBlock = true
     let onStar: () -> Void
 
     var body: some View {
@@ -292,11 +380,11 @@ struct LineRow: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                if let speaker = line.speaker {
+                if startsBlock, let speaker = line.speaker {
                     Text(speaker)
                         .font(.caption)
                         .bold()
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(speakerColor(speaker))
                 }
                 Text(line.text)
             }
@@ -310,7 +398,132 @@ struct LineRow: View {
             .accessibilityLabel(line.starred ? "Remove star" : "Star this line")
         }
         .padding(.vertical, 2)
+        .padding(.top, startsBlock ? 4 : 0)
+        .overlay(alignment: .leading) {
+            if let speaker = line.speaker {
+                Capsule()
+                    .fill(speakerColor(speaker).opacity(0.7))
+                    .frame(width: 3)
+                    .offset(x: -10)
+            }
+        }
+        .listRowSeparator(startsBlock ? .automatic : .hidden, edges: .top)
     }
+}
+
+/// True if this line starts a new block: the first line, or a new speaker.
+func startsBlock(_ lines: [LiveLine], at index: Int) -> Bool {
+    index == 0 || lines[index - 1].speaker != lines[index].speaker
+}
+
+// MARK: - Turns: one bubble for each time a person speaks
+
+/// A long pause starts a new bubble, even for the same person. Keeps bubbles readable.
+let turnPauseSec = 10.0
+
+/// All lines one person said in a row.
+struct Turn: Identifiable {
+    var lines: [LiveLine]
+    var id: Int { lines[0].id }
+    var speaker: String? { lines[0].speaker }
+    var start: Double { lines[0].start }
+    var anyStarred: Bool { lines.contains(where: \.starred) }
+}
+
+/// Lines → turns. A new turn starts when the speaker changes or after a long pause.
+func makeTurns(_ lines: [LiveLine]) -> [Turn] {
+    var turns: [Turn] = []
+    for line in lines {
+        if let last = turns.last?.lines.last,
+           last.speaker == line.speaker,
+           line.start - last.end < turnPauseSec {
+            turns[turns.count - 1].lines.append(line)
+        } else {
+            turns.append(Turn(lines: [line]))
+        }
+    }
+    return turns
+}
+
+/// One turn: the speaker name and time on top, then all the sentences as one paragraph.
+/// Starred sentences show in bold.
+struct TurnBubble: View {
+    let turn: Turn
+    let onStar: () -> Void
+
+    var body: some View {
+        let color = turn.speaker.map(speakerColor) ?? .secondary
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(turn.speaker ?? "Someone")
+                    .font(.caption)
+                    .bold()
+                    .foregroundStyle(color)
+                Spacer()
+                Text(clock(turn.start))
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                paragraph
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: onStar) {
+                    Image(systemName: turn.anyStarred ? "star.fill" : "star")
+                        .foregroundStyle(turn.anyStarred ? Color.yellow : Color.secondary)
+                        .imageScale(.large)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(turn.anyStarred ? "Remove star" : "Star this turn")
+            }
+            .padding(12)
+            .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var paragraph: Text {
+        turn.lines.enumerated().reduce(Text("")) { text, item in
+            let (i, line) = item
+            let part = Text((i > 0 ? " " : "") + line.text)
+            return text + (line.starred ? part.bold() : part)
+        }
+    }
+}
+
+/// Opens when you tap a turn with more than one sentence. Pick a sentence to explain.
+struct TurnSheet: View {
+    let lines: [LiveLine]
+    let onExplain: (LiveLine) -> Void
+    let onStar: (LiveLine) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(lines) { line in
+                LineRow(line: line, startsBlock: false, onStar: { onStar(line) })
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        dismiss()
+                        onExplain(line)
+                    }
+            }
+            .listStyle(.plain)
+            .navigationTitle("Tap a sentence to explain")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button("Done") { dismiss() }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+/// The same color for the same name, every time.
+func speakerColor(_ name: String) -> Color {
+    let colors: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .brown, .indigo]
+    let sum = name.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+    return colors[sum % colors.count]
 }
 
 /// Seconds → "m:ss", or "h:mm:ss" for long meetings.

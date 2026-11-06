@@ -7,6 +7,7 @@ I am the only user. I am a non-native English speaker. **Main use case: team mee
 ## Hard rules
 
 - **Local only.** Speech-to-text and the language model run on the Mac Mini. Never call OpenAI, Anthropic, Google or any other hosted AI API from this project.
+  - One exception (decision #17): the iPhone shows live gray preview text with Apple speech recognition, **forced to on-device only** (`requiresOnDeviceRecognition`). It is never saved. The saved lines still come from Whisper on the Mac.
 - **No public internet exposure.** The phone reaches the Mac only through Tailscale (Serve, never Funnel). Bind servers to localhost or the Tailscale interface, not 0.0.0.0.
 - **Recordings are private.** Store data only in the local Postgres database on this Mac. Never use a cloud database (no Supabase cloud, no hosted Postgres). Do not log transcript text to the console in production mode.
 - **Consent.** The app must show a clear "Recording" state while listening. Never record in the background without me starting it.
@@ -76,6 +77,7 @@ listen-and-explain/
 │  │  ├─ api.py           REST + WebSocket endpoints
 │  │  ├─ sentence.py      timed words → sentences, with abbreviation list
 │  │  ├─ export.py        one session → plain text (for Share)
+│  │  ├─ speakers.py      who is speaking: voice prints, labels, meeting audio file
 │  │  └─ mcp_server.py    MCP server
 │  ├─ tests/
 │  │  ├─ audio/           short test recordings
@@ -83,6 +85,7 @@ listen-and-explain/
 │  ├─ web_test/
 │  │  ├─ index.html       browser test page
 │  │  └─ pcm-worker.js    AudioWorklet that outputs raw 16 kHz PCM
+│  ├─ models/           voice model for speaker detection (not in git)
 │  ├─ requirements.txt
 │  └─ .env.example
 ├─ ios/ListenExplain/     Xcode project (SwiftUI)
@@ -113,7 +116,7 @@ CREATE TABLE lines (
   start_sec   DOUBLE PRECISION NOT NULL,   -- offset from session start
   end_sec     DOUBLE PRECISION NOT NULL,
   text        TEXT NOT NULL,
-  speaker     TEXT,                        -- NULL in v1 unless user tags by hand
+  speaker     TEXT,                        -- "Speaker 1" (from the voice) or a name I typed
   starred     BOOLEAN NOT NULL DEFAULT false,
   -- Search data. Postgres fills and updates this by itself. No triggers needed.
   search      TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
@@ -143,7 +146,7 @@ CREATE TABLE words (
 **Notes:**
 - `explanations.line_id` is `UNIQUE`. One explanation per line, cached. If the user wants a different explanation later, we overwrite (or add a "style" column in v2).
 - `memory` column on `sessions` is empty in v1. v2 will use it to store a rolling LLM summary updated every ~20 lines.
-- `speaker` column is NULL in v1 unless the user hand-tags a line. Auto speaker detection is a v2 feature.
+- `speaker` is filled by speaker detection (`speakers.py`): "Speaker 1", "Speaker 2", … A name I type ("John") is never changed by the code.
 - `starred` is `false` by default. The user taps a star in the app. The end-of-session summary explicitly includes starred lines.
 - Times are stored as `TIMESTAMPTZ` (with time zone). The app shows them in local time.
 - Search uses Postgres full-text search: `search @@ websearch_to_tsquery('english', :query)`. It understands word forms ("meeting" finds "meetings").
@@ -167,6 +170,7 @@ CREATE TABLE words (
 | `GET` | `/words/today` | A few words to learn today (`count`, default 5). Never-shown words first, then the ones shown longest ago. Same words all day (saved in `last_shown`). The same phrase from two meetings counts once. |
 | `POST` | `/lines/{id}/star` | Body `{starred: 0|1}`. Star or un-star a line. |
 | `POST` | `/lines/{id}/speaker` | Body `{speaker: "John"}`. Tag who said a line. |
+| `POST` | `/sessions/{id}/speakers/rename` | Body `{old: "Speaker 1", new: "John"}`. Renames that speaker on all lines of the session. While listening, new lines of that voice get the name too. |
 | `POST` | `/transcribe` | Upload a `.wav` file → lines (used in Phase 1 and tests) |
 | `WS` | `/listen/{session_id}` | Live audio in, text lines out |
 | `GET` | `/health` | Checks Whisper and Ollama are ready |
@@ -175,9 +179,9 @@ CREATE TABLE words (
 
 - **Client → server:** binary frames of raw audio, **16 kHz, mono, 16-bit PCM**, about 0.5 s per frame. Same format from iPhone and from browser (AudioWorklet). A text frame `{"type":"stop"}` ends the stream.
 - **Server → client:** JSON text frames only:
-  - `{"type":"line","id":123,"start":12.4,"end":15.1,"text":"..."}`
+  - `{"type":"line","id":123,"start":12.4,"end":15.1,"text":"...","speaker":"Speaker 1"}` (`speaker` is null if detection is off)
   - `{"type":"error","message":"..."}`
-- **No `partial` frames.** Whisper is not real-time. Partials would require running Whisper multiple times on the same audio and give text that keeps changing. We only send a line when it is final and saved.
+- **No `partial` frames from the server.** (Live words come from the phone itself, see decision #17.) Whisper is not real-time. Partials would require running Whisper multiple times on the same audio and give text that keeps changing. We only send a line when it is final and saved.
 
 ### Server logic for live listening
 
@@ -240,6 +244,18 @@ The full prompt text is in `prompts.py`. Main ideas:
 - Long meetings use the same ~1500-word chunks as the summary.
 - Speaker names are not sent (names are not words to learn).
 - On Stop, words are made **first** and the summary **last**. A saved summary means both are done. Making words again replaces the old words of that session.
+
+## Who is speaking (`speakers.py`)
+
+- Library: `sherpa-onnx` (no PyTorch). Voice model: `nemo_en_titanet_small.onnx` (38 MB) in `server/models/`, path in `SPEAKER_MODEL`. Download once from the sherpa-onnx GitHub releases (`speaker-recongition-models`). Works offline after that. `SPEAKER_DETECT=false` turns it all off.
+- **Live:** each new line gets a voice print (~50 ms). It is compared with the voices of this session. Score ≥ `SPEAKER_THRESHOLD` (0.4) → the same "Speaker N". Else a new speaker. A line under 1 s ("Okay.") never makes a new speaker; it goes to the closest voice. No voice print (too short) → same as the line before.
+- **Meeting audio** is saved while listening to `AUDIO_DIR/session-{id}.pcm` (raw 16-bit PCM, byte place = session time; folder 700, file 600). It is deleted right after the check after Stop. `KEEP_AUDIO=true` keeps it (testing only).
+- **After Stop** (first step of the background job, before words and summary): two passes over all lines with the saved audio. Pass 1 = the same steps as live, to learn each voice. Pass 2 = every line goes to the closest final voice (fixes early lines). Not `FastClustering`: on a real meeting it split one person into many groups. Names: a typed name wins if most lines of that voice have it; else "Speaker N" by who spoke first. Lines with a typed name are never changed.
+- Tests (2026-11-05):
+  - macOS voices: 12/12 turns right with 3 voices.
+  - Real meeting video on the Mac speakers, phone across the room (very quiet sound): wespeaker + 0.5 gave 11 speakers and split the host into 9. titanet + 0.4 gave 7 speakers, the host 30/32 lines in one voice, other people kept apart. On this far, quiet sound one person's lines score only ~0.5 with each other, so the threshold must stay low.
+  - Tune again with `KEEP_AUDIO=true` and a real recording if rooms differ.
+- Phone: lines of the same speaker in a row are one block (name on the first line, a colored bar on the left). Long-press → "Rename … everywhere".
 
 ## MCP tools (`mcp_server.py`)
 
@@ -311,7 +327,6 @@ Finish each phase, test it, and wait for me before starting the next.
 ## Features saved for v2 (not v1)
 
 - **Rolling summary** stored in `sessions.memory` — a short running summary updated every ~20 lines. Makes Explain much smarter for long sessions. We added the column already so v2 is a clean upgrade.
-- **Auto speaker detection** (speechbrain or pyannote.audio). v1 has the column and a hand-tag UI; v2 fills it automatically.
 - **Speaking coach mode:** app listens to me (not others), gives grammar tips, filler-word counts, pronunciation hints. Uses Ollama for grammar + a separate tool (likely a pronunciation model) for sound-level feedback. Same local-only rules.
 - **Capture online meetings and calls.** iOS gives the mic to a phone call, and no app can record the call (found in a test on 2026-11-04). Options: capture the Mac's own sound (meeting app on the Mac Mini), share a Chrome tab's sound (meeting on another laptop), or put the call on speaker and let a second device listen. After a call: iPhone call recording (iOS 18.1+) → upload to `/transcribe`.
 - **Safe audio on a weak network.** Found in a test on 2026-11-04: in Airplane mode, the iPhone kept "sending" audio and got no error, so words were lost with no warning. Plan: a ping every 2 s; warn after 4 s with no answer; keep unconfirmed audio on the phone and send it after reconnect; after the 3 quick tries, keep trying every 5 s (keep up to 10 min of audio).
@@ -375,6 +390,8 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 13 | Live line quality | Hold short/cut-off lines and re-run Whisper on the joined audio. Give Whisper context + a word list. Drop made-up noise text. | First real test (2026-11-03) showed sentences cut into pieces, made-up text on noise ("Thanks for watching!"), and wrong names ("Pria" for Priya). |
 | 14 | Explain speed | Stream the answer (`/explain/stream`). Load the model when a live session opens, and ping Ollama while listening so it stays loaded. After Stop, the normal `OLLAMA_KEEP_ALIVE` (5 min) applies. | Measured on the M4: the model writes ~21 word-pieces/s, so a full answer takes 4–6 s, plus ~4 s to load a cold model. With streaming + warm-up, the first words show in 0.1–0.7 s. |
 | 15 | MCP client | Local apps only (MCP Inspector, LM Studio). Not Claude Desktop. | The tools return meeting text. A cloud AI app would send it off the Mac. Decided 2026-11-05. |
+| 16 | Who is speaking | sherpa-onnx + titanet voice model, threshold 0.4. Live label per line, then a two-pass check of all lines after Stop. Audio kept only until that check. Typed names always win. (Was: v2, speechbrain or pyannote.) | Light (no PyTorch, 38 MB model), offline, free license. titanet told people apart much better than wespeaker on far, quiet sound. pyannote needs PyTorch and a HuggingFace account. Live blocks by speaker read like a real conversation. Decided 2026-11-05. |
+| 17 | Live words while people talk | The iPhone shows gray preview text (Apple speech, on-device only). When the Mac sends a line, the preview starts again from the end of that line. If the phone cannot do on-device recognition, there is no preview. | I wanted to see the words as they are said, like dictation. Whisper on the Mac cannot do that. The preview is local and never saved, so privacy stays the same. Decided 2026-11-05. |
 
 ## Non-negotiables (please re-read before every change)
 

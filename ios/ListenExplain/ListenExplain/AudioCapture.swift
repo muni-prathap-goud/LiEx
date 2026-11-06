@@ -1,4 +1,5 @@
 import AVFoundation
+import Speech
 
 enum CaptureError: LocalizedError {
     case noMic
@@ -27,6 +28,9 @@ nonisolated final class AudioCapture: @unchecked Sendable {
     var onFrame: (@Sendable (Data) -> Void)?
     /// true: iOS took the mic away (for example, a phone call). false: we have it again.
     var onPaused: (@Sendable (Bool) -> Void)?
+    /// Gets every new bit of 16 kHz audio at once, with the time it was heard.
+    /// For the live preview text. Called on the audio thread.
+    var onSamples: (@Sendable ([Int16], Date) -> Void)?
 
     private let engine = AVAudioEngine()
     private let outFormat = AVAudioFormat(
@@ -130,6 +134,7 @@ nonisolated final class AudioCapture: @unchecked Sendable {
 
         // Collect samples. Each time we have 0.5 s, send it.
         let new = UnsafeBufferPointer(start: samples, count: Int(out.frameLength))
+        onSamples?(Array(new), Date())
         var frames: [Data] = []
         lock.withLock {
             pending.append(contentsOf: new)
@@ -190,6 +195,125 @@ nonisolated final class AudioCapture: @unchecked Sendable {
         @unknown default:
             break
         }
+    }
+}
+
+// MARK: - Live preview text
+
+/// The words someone is saying right now, shown at once as gray text.
+/// Only a preview: the Mac makes the real lines (Whisper), and they replace it.
+///
+/// Uses Apple's speech recognition ON THE PHONE ONLY (requiresOnDeviceRecognition).
+/// If this iPhone cannot do it on the phone, there is no preview. Nothing is sent to
+/// Apple, and the preview text is never saved.
+nonisolated final class LivePreview: @unchecked Sendable {
+    /// The preview text, again and again while it grows. Called on any thread.
+    var onText: (@Sendable (String) -> Void)?
+
+    private static let keepSec = 30.0  // recent audio, so we can start again from a time
+
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private let format = AVAudioFormat(
+        commonFormat: .pcmFormatInt16, sampleRate: AudioCapture.sampleRate, channels: 1,
+        interleaved: true
+    )!
+    private let lock = NSLock()
+    private var active = false
+    private var recent: [(time: Date, samples: [Int16])] = []
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var cutTime = Date.distantPast  // the end of the newest line from the Mac
+
+    /// Ask for permission (only the first time) and check that it works on the phone.
+    func isReady() async -> Bool {
+        guard recognizer?.supportsOnDeviceRecognition == true else { return false }
+        let status = await withCheckedContinuation { done in
+            SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0) }
+        }
+        return status == .authorized
+    }
+
+    func start() {
+        lock.withLock {
+            active = true
+            recent = []
+            cutTime = .distantPast
+        }
+        restart(from: .distantPast)
+    }
+
+    func stop() {
+        let old = lock.withLock {
+            active = false
+            recent = []
+            request = nil
+            defer { task = nil }
+            return task
+        }
+        old?.cancel()
+        onText?("")
+    }
+
+    /// New audio from the mic (audio thread).
+    func add(_ samples: [Int16], at time: Date) {
+        lock.withLock {
+            guard active else { return }
+            recent.append((time, samples))
+            let oldest = time.addingTimeInterval(-Self.keepSec)
+            recent.removeAll { $0.time < oldest }
+            if let request, let buffer = buffer(samples) { request.append(buffer) }
+        }
+    }
+
+    /// The Mac sent a line that ends at this time. Start again from there, so the
+    /// gray text holds only what was said after that line.
+    func restart(from time: Date) {
+        guard let recognizer, recognizer.supportsOnDeviceRecognition else { return }
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true  // never Apple's servers
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = true
+
+        let old: SFSpeechRecognitionTask? = lock.withLock {
+            guard active else { return nil }
+            cutTime = max(cutTime, time)
+            self.request = request
+            // The audio after the cut goes in first, then new audio follows (in add).
+            for chunk in recent where chunk.time > cutTime {
+                if let buffer = buffer(chunk.samples) { request.append(buffer) }
+            }
+            return task
+        }
+        old?.cancel()
+        guard lock.withLock({ active }) else { return }
+        onText?("")
+
+        let newTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            guard let self, self.lock.withLock({ self.request === request }) else { return }
+            if let result {
+                self.onText?(result.bestTranscription.formattedString)
+            }
+            if error != nil || result?.isFinal == true {
+                // iOS ended this run (a long pause, or a time limit). Start a new one.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                    guard self.lock.withLock({ self.active && self.request === request }) else {
+                        return
+                    }
+                    self.restart(from: self.lock.withLock { self.cutTime })
+                }
+            }
+        }
+        lock.withLock { task = newTask }
+    }
+
+    private func buffer(_ samples: [Int16]) -> AVAudioPCMBuffer? {
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)
+        ), let channel = buffer.int16ChannelData?[0]
+        else { return nil }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: samples.count) }
+        return buffer
     }
 }
 
