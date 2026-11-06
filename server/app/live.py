@@ -292,6 +292,12 @@ class LiveTranscriber:
             lines += self._handle(chunk)
         return lines + self._send_held()
 
+    def audio_between(self, start_sec: float, end_sec: float) -> np.ndarray:
+        """Recent audio from start_sec to end_sec (session time). For voice prints."""
+        start = max(0, int((start_sec - self._history_start_sec) * SAMPLE_RATE))
+        end = max(0, int((end_sec - self._history_start_sec) * SAMPLE_RATE))
+        return self._history[start:end]
+
     # ---------- inside ----------
 
     def _handle(self, chunk: Chunk) -> list[Sentence]:

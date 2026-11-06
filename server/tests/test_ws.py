@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app import api, db, live, llm
+from app import api, db, live, llm, speakers
 from app.config import settings
 from app.main import app
 from app.stt import SAMPLE_RATE, load_audio_file
@@ -173,3 +173,30 @@ def test_keep_warm_pings_before_the_model_unloads(monkeypatch):
     assert api.keep_warm_every_sec() == 240  # 4 min, before the 5 min run out
     monkeypatch.setattr(api, "settings", replace(settings, ollama_keep_alive="-1"))
     assert api.keep_warm_every_sec() == 240  # "-1" = forever in Ollama; ping anyway
+
+
+# ---------- Who is speaking ----------
+
+TWO_VOICES = Path(__file__).parent / "audio" / "two_voices.wav"
+
+
+def test_live_lines_get_speakers_and_audio_is_saved(client, conn):
+    session_id = db.create_session(conn)
+    audio = load_audio_file(TWO_VOICES)
+
+    with client.websocket_connect(f"/listen/{session_id}") as ws:
+        for frame in pcm_frames(TWO_VOICES):
+            ws.send_bytes(frame)
+        ws.send_json({"type": "stop"})
+        frames = receive_until_closed(ws)
+
+    assert frames[0]["speaker"] == "Speaker 1"
+    assert {f["speaker"] for f in frames} == {"Speaker 1", "Speaker 2"}
+    saved = [row["speaker"] for row in db.get_lines(conn, session_id)]
+    assert saved == [f["speaker"] for f in frames]
+    # The audio waits for the speaker check after Stop. It is saved at session
+    # time, so it starts a moment after 0 (the time from POST /sessions to here).
+    saved_audio = speakers.load_audio(session_id)
+    offset = saved_audio.size - audio.size
+    assert 0 <= offset < 5 * SAMPLE_RATE  # a busy Mac can be slow here
+    assert np.allclose(saved_audio[offset:], audio, atol=0.001)

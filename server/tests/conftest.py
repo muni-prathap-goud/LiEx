@@ -5,8 +5,23 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 
-from app import db
+from app import db, speakers
 from app.config import settings
+
+
+@pytest.fixture(autouse=True)
+def test_audio_dir(tmp_path):
+    """Tests save meeting audio in a temp folder, never in the real data/audio.
+
+    Settings are frozen (no changes by mistake), so we go around that here.
+    """
+    real = settings.audio_dir, settings.keep_audio
+    object.__setattr__(settings, "audio_dir", tmp_path / "audio")
+    object.__setattr__(settings, "keep_audio", False)  # tests never depend on .env
+    yield settings.audio_dir
+    object.__setattr__(settings, "audio_dir", real[0])
+    object.__setattr__(settings, "keep_audio", real[1])
+    speakers._trackers.clear()
 
 
 @pytest.fixture

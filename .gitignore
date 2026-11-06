@@ -19,3 +19,6 @@ data/*
 xcuserdata/
 DerivedData/
 build/
+
+# Voice model for speaker detection (downloaded once, too big for git)
+server/models/

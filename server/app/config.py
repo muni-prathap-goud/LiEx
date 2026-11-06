@@ -28,6 +28,12 @@ def _get_float(name: str, default: float) -> float:
     return float(os.getenv(name, str(default)))
 
 
+def _get_path(name: str, default: Path) -> Path:
+    """A relative path is read from the server/ folder, wherever the server starts."""
+    path = Path(os.getenv(name, str(default))).expanduser()
+    return path if path.is_absolute() else (SERVER_DIR / path).resolve()
+
+
 def _get_bool(name: str, default: bool) -> bool:
     value = os.getenv(name, str(default)).strip().lower()
     return value in ("1", "true", "yes", "on")
@@ -59,6 +65,11 @@ class Settings:
     max_chunk_sec: float
     lookback_sec: float
     line_join_wait_sec: float
+    speaker_detect: bool
+    speaker_model: Path
+    speaker_threshold: float
+    audio_dir: Path
+    keep_audio: bool
     debug_log_text: bool
 
 
@@ -94,6 +105,14 @@ def load_settings() -> Settings:
         max_chunk_sec=_get_float("MAX_CHUNK_SEC", 10.0),
         lookback_sec=_get_float("LOOKBACK_SEC", 0.5),
         line_join_wait_sec=_get_float("LINE_JOIN_WAIT_SEC", 2.0),
+        speaker_detect=_get_bool("SPEAKER_DETECT", True),
+        speaker_model=_get_path(
+            "SPEAKER_MODEL",
+            SERVER_DIR / "models" / "nemo_en_titanet_small.onnx",
+        ),
+        speaker_threshold=_get_float("SPEAKER_THRESHOLD", 0.4),
+        audio_dir=_get_path("AUDIO_DIR", ROOT_DIR / "data" / "audio"),
+        keep_audio=_get_bool("KEEP_AUDIO", False),
         debug_log_text=_get_bool("DEBUG_LOG_TEXT", False),
     )
     if settings.host == "0.0.0.0":

@@ -1,0 +1,185 @@
+"""Tests for speakers.py: live labels, the audio file, and the check after Stop."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from app import db, speakers
+from app.config import settings
+from app.stt import SAMPLE_RATE, load_audio_file
+
+AUDIO_DIR = Path(__file__).parent / "audio"
+# Two computer voices (A, B) taking turns. The .json says who speaks when.
+TWO_VOICES = AUDIO_DIR / "two_voices.wav"
+TRUTH = json.loads((AUDIO_DIR / "two_voices.json").read_text())
+
+
+def vec(*values: float) -> np.ndarray:
+    v = np.array(values, dtype=np.float32)
+    return v / np.linalg.norm(v)
+
+
+# ---------- names ----------
+
+
+@pytest.mark.parametrize(
+    ("name", "auto"),
+    [("Speaker 1", True), ("Speaker 12", True), ("John", False), (None, False)],
+)
+def test_is_auto_name(name, auto):
+    assert speakers.is_auto_name(name) is auto
+
+
+# ---------- live tracker ----------
+
+
+def test_tracker_same_voice_same_speaker_new_voice_new_speaker():
+    t = speakers.SpeakerTracker(threshold=0.5)
+    assert t.label(vec(1, 0, 0), 3.0) == "Speaker 1"
+    assert t.label(vec(0, 1, 0), 3.0) == "Speaker 2"
+    assert t.label(vec(0.9, 0.1, 0), 3.0) == "Speaker 1"
+    assert t.label(vec(0, 0, 1), 3.0) == "Speaker 3"
+
+
+def test_tracker_short_line_never_makes_a_new_speaker():
+    t = speakers.SpeakerTracker(threshold=0.5)
+    t.label(vec(1, 0, 0), 3.0)
+    t.label(vec(0, 1, 0), 3.0)
+    # Not like anyone, but short ("Okay."): goes to the closest voice.
+    assert t.label(vec(0.3, 0.1, 1), 0.6) == "Speaker 1"
+
+
+def test_tracker_no_voice_print_means_same_as_last_line():
+    t = speakers.SpeakerTracker(threshold=0.5)
+    assert t.label(None, 0.2) is None
+    t.label(vec(1, 0), 3.0)
+    t.label(vec(0, 1), 3.0)
+    assert t.label(None, 0.2) == "Speaker 2"
+
+
+def test_tracker_rename_is_used_for_new_lines():
+    t = speakers.SpeakerTracker(threshold=0.5)
+    t.label(vec(1, 0), 3.0)
+    t.rename("Speaker 1", "John")
+    assert t.label(vec(1, 0.1), 3.0) == "John"
+    assert t.label(vec(0, 1), 3.0) == "Speaker 2"
+
+
+def test_tracker_is_kept_per_session():
+    assert speakers.tracker_for(1) is speakers.tracker_for(1)
+    assert speakers.tracker_for(1) is not speakers.tracker_for(2)
+    speakers.forget(1)
+    assert 1 not in speakers._trackers
+
+
+# ---------- real voices ----------
+
+
+def test_real_voices_get_two_speakers_live():
+    audio = load_audio_file(TWO_VOICES)
+    t = speakers.SpeakerTracker(settings.speaker_threshold)
+    labels = [
+        t.label(
+            speakers.voice_print(speakers.cut(audio, x["start"], x["end"])),
+            x["end"] - x["start"],
+        )
+        for x in TRUTH
+    ]
+    # A B A A B
+    assert labels == ["Speaker 1", "Speaker 2", "Speaker 1", "Speaker 1", "Speaker 2"]
+
+
+def test_voice_print_of_too_short_audio_is_none():
+    assert speakers.voice_print(np.zeros(100, dtype=np.float32)) is None
+
+
+# ---------- audio file ----------
+
+
+def test_audio_file_keeps_session_time_and_is_private(test_audio_dir):
+    one_sec = np.full(SAMPLE_RATE, 0.5, dtype=np.float32)
+    speakers.save_audio(7, 0.0, one_sec)
+    speakers.save_audio(7, 1.0, one_sec * -1)
+    # After a reconnect the time jumps: the gap is filled with silence.
+    speakers.save_audio(7, 3.0, one_sec)
+
+    audio = speakers.load_audio(7)
+    assert audio.size == 4 * SAMPLE_RATE
+    assert audio[100] == pytest.approx(0.5, abs=0.001)
+    assert audio[SAMPLE_RATE + 100] == pytest.approx(-0.5, abs=0.001)
+    assert audio[2 * SAMPLE_RATE + 100] == 0
+    assert speakers.audio_path(7).stat().st_mode & 0o777 == 0o600
+    assert test_audio_dir.stat().st_mode & 0o777 == 0o700
+
+    speakers.delete_audio(7)
+    assert speakers.load_audio(7) is None
+
+
+# ---------- after Stop ----------
+
+
+def add_two_voice_session(conn, speaker_names: list[str | None]) -> int:
+    """A session with the two-voices lines and its audio file."""
+    session_id = db.create_session(conn)
+    for x, name in zip(TRUTH, speaker_names, strict=True):
+        db.add_line(conn, session_id, x["start"], x["end"], x["text"], name)
+    speakers.save_audio(session_id, 0.0, load_audio_file(TWO_VOICES))
+    return session_id
+
+
+def speaker_list(conn, session_id) -> list[str | None]:
+    return [row["speaker"] for row in db.get_lines(conn, session_id)]
+
+
+def test_fix_speakers_corrects_live_mistakes_and_deletes_audio(conn):
+    # Live got lines 3 and 5 wrong.
+    session_id = add_two_voice_session(
+        conn, ["Speaker 1", "Speaker 2", "Speaker 2", "Speaker 1", "Speaker 1"]
+    )
+    speakers.fix_speakers(conn, session_id)
+
+    assert speaker_list(conn, session_id) == [
+        "Speaker 1",
+        "Speaker 2",
+        "Speaker 1",
+        "Speaker 1",
+        "Speaker 2",
+    ]
+    assert speakers.load_audio(session_id) is None
+
+
+def test_fix_speakers_keeps_typed_names(conn):
+    # The user named Speaker 1 "Anna" (lines 1 and 4) and tagged line 5 "Ben" by hand.
+    session_id = add_two_voice_session(
+        conn, ["Anna", "Speaker 2", "Speaker 2", "Anna", "Ben"]
+    )
+    speakers.fix_speakers(conn, session_id)
+
+    # Line 3 is Anna's voice: it gets her name. Typed names stay as they are.
+    assert speaker_list(conn, session_id) == [
+        "Anna",
+        "Speaker 1",
+        "Anna",
+        "Anna",
+        "Ben",
+    ]
+
+
+def test_fix_speakers_without_audio_changes_nothing(conn):
+    session_id = db.create_session(conn)
+    db.add_line(conn, session_id, 0.0, 2.0, "Hello there.", "Speaker 1")
+    speakers.fix_speakers(conn, session_id)
+    assert speaker_list(conn, session_id) == ["Speaker 1"]
+
+
+def test_keep_audio_setting_keeps_the_file(conn):
+    session_id = add_two_voice_session(conn, [None] * 5)
+    object.__setattr__(settings, "keep_audio", True)
+    try:
+        speakers.fix_speakers(conn, session_id)
+    finally:
+        object.__setattr__(settings, "keep_audio", False)
+    assert speakers.load_audio(session_id) is not None
+    assert speaker_list(conn, session_id)[0] == "Speaker 1"

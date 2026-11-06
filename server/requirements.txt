@@ -7,6 +7,9 @@ websockets>=13            # lets uvicorn accept WebSocket connections (WS /liste
 # Speech to text
 faster-whisper>=1.0
 
+# Who is speaking: voice prints (model file in server/models/, works offline)
+sherpa-onnx==2.0.1
+
 # Call Ollama on this Mac
 httpx>=0.27
 

@@ -1,0 +1,32 @@
+[
+ {
+  "speaker": "A",
+  "start": 0.0,
+  "end": 2.66,
+  "text": "Good morning. Is the build ready for the release today?"
+ },
+ {
+  "speaker": "B",
+  "start": 3.26,
+  "end": 8.06,
+  "text": "Yes, the build is ready. Only one payment test is still failing."
+ },
+ {
+  "speaker": "A",
+  "start": 8.66,
+  "end": 9.02,
+  "text": "Okay."
+ },
+ {
+  "speaker": "A",
+  "start": 9.62,
+  "end": 12.1,
+  "text": "Can you fix that test before lunch, please?"
+ },
+ {
+  "speaker": "B",
+  "start": 12.7,
+  "end": 16.38,
+  "text": "Sure, I will fix it and send you a message after that."
+ }
+]

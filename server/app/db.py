@@ -142,11 +142,12 @@ def add_line(
     start_sec: float,
     end_sec: float,
     text: str,
+    speaker: str | None = None,
 ) -> int:
     row = conn.execute(
-        "INSERT INTO lines (session_id, start_sec, end_sec, text)"
-        " VALUES (%s, %s, %s, %s) RETURNING id",
-        (session_id, start_sec, end_sec, text),
+        "INSERT INTO lines (session_id, start_sec, end_sec, text, speaker)"
+        " VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (session_id, start_sec, end_sec, text, speaker),
     ).fetchone()
     return row["id"]
 
@@ -184,6 +185,28 @@ def set_speaker(
         f"UPDATE lines SET speaker = %s WHERE id = %s RETURNING {LINE_COLUMNS}",
         (speaker, line_id),
     ).fetchone()
+
+
+def set_speakers(
+    conn: psycopg.Connection, changes: list[tuple[int, str | None]]
+) -> None:
+    """Set the speaker of many lines at once: [(line_id, speaker), ...]."""
+    with conn.transaction(), conn.cursor() as cur:
+        cur.executemany(
+            "UPDATE lines SET speaker = %s WHERE id = %s",
+            [(speaker, line_id) for line_id, speaker in changes],
+        )
+
+
+def rename_speaker(
+    conn: psycopg.Connection, session_id: int, old: str, new: str
+) -> int:
+    """Change every line of `old` in this session to `new`. Return how many."""
+    cur = conn.execute(
+        "UPDATE lines SET speaker = %s WHERE session_id = %s AND speaker = %s",
+        (new, session_id, old),
+    )
+    return cur.rowcount
 
 
 def get_recent_lines(conn: psycopg.Connection, session_id: int, n: int) -> list[Row]:

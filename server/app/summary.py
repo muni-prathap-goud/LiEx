@@ -9,7 +9,8 @@ from dataclasses import dataclass
 
 import psycopg
 
-from app import db, llm
+from app import db, llm, speakers
+from app.config import settings
 
 EMPTY_SUMMARY = "No one spoke in this session."
 
@@ -48,9 +49,12 @@ def create_words(conn: psycopg.Connection, session_id: int) -> list[dict]:
 
 
 def finish_session(conn: psycopg.Connection, session_id: int) -> None:
-    """Words first, then the summary. The summary is saved last, so a saved
-    summary means both are done. If anything fails, POST /stop does both again.
+    """Speakers first (the summary uses their names), then words, then the summary.
+    The summary is saved last, so a saved summary means all are done.
+    If anything fails, POST /stop does it again.
     """
+    if settings.speaker_detect:
+        speakers.fix_speakers(conn, session_id)
     create_words(conn, session_id)
     create_summary(conn, session_id)
 

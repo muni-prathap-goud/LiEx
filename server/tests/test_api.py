@@ -8,10 +8,11 @@ import json
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import api, db, llm
+from app import api, db, llm, speakers
 from app.config import settings
 from app.main import app
 
@@ -782,3 +783,48 @@ def test_export_empty_session(client, conn):
 def test_export_missing_session(client):
     response = client.get("/sessions/999/export")
     assert response.status_code == 404
+
+
+# ---------- POST /sessions/{id}/speakers/rename ----------
+
+
+def test_rename_speaker_everywhere(client, conn):
+    session_id = db.create_session(conn)
+    other = db.create_session(conn)
+    for name in ["Speaker 1", "Speaker 2", "Speaker 1"]:
+        db.add_line(conn, session_id, 0.0, 1.0, "Hi.", name)
+    db.add_line(conn, other, 0.0, 1.0, "Hi.", "Speaker 1")
+
+    response = client.post(
+        f"/sessions/{session_id}/speakers/rename",
+        json={"old": "Speaker 1", "new": "  John "},
+    )
+
+    assert response.json() == {"changed": 2}
+    names = [row["speaker"] for row in db.get_lines(conn, session_id)]
+    assert names == ["John", "Speaker 2", "John"]
+    # Other sessions keep their names.
+    assert db.get_lines(conn, other)[0]["speaker"] == "Speaker 1"
+
+
+def test_rename_speaker_also_names_new_live_lines(client, conn):
+    session_id = db.create_session(conn)
+    tracker = speakers.tracker_for(session_id)
+    tracker.label(np.array([1.0, 0.0], dtype=np.float32), 3.0)
+
+    client.post(
+        f"/sessions/{session_id}/speakers/rename",
+        json={"old": "Speaker 1", "new": "John"},
+    )
+    assert tracker.label(np.array([1.0, 0.0], dtype=np.float32), 3.0) == "John"
+
+
+def test_rename_speaker_bad_input(client, conn):
+    session_id = db.create_session(conn)
+    url = f"/sessions/{session_id}/speakers/rename"
+    assert client.post(url, json={"old": "Speaker 1", "new": "   "}).status_code == 422
+    assert client.post(url, json={"old": "Speaker 1"}).status_code == 422
+    missing = client.post(
+        "/sessions/999/speakers/rename", json={"old": "A", "new": "B"}
+    )
+    assert missing.status_code == 404

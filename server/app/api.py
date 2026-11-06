@@ -29,7 +29,7 @@ from fastapi import (
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app import db, export, live, llm, stt, summary
+from app import db, export, live, llm, speakers, stt, summary
 from app.config import settings
 
 router = APIRouter()
@@ -322,6 +322,31 @@ def tag_speaker(line_id: int, body: SpeakerIn, conn: Conn) -> FullLineOut:
     return _full_line(row)
 
 
+class RenameIn(BaseModel):
+    old: str = Field(min_length=1, max_length=60)
+    new: str = Field(min_length=1, max_length=60)
+
+
+class RenameOut(BaseModel):
+    changed: int  # how many lines got the new name
+
+
+@router.post("/sessions/{session_id}/speakers/rename")
+def rename_speaker(session_id: int, body: RenameIn, conn: Conn) -> RenameOut:
+    """Give one speaker a name on all lines: "Speaker 1" -> "John".
+
+    If the session is still listening, new lines of that voice get the name too.
+    """
+    new = body.new.strip()
+    if not new:
+        raise HTTPException(422, "The new name is empty.")
+    if db.get_session(conn, session_id) is None:
+        raise HTTPException(404, f"Session {session_id} not found.")
+    changed = db.rename_speaker(conn, session_id, body.old, new)
+    speakers.rename_live(session_id, body.old, new)
+    return RenameOut(changed=changed)
+
+
 # ---------- /transcribe ----------
 
 
@@ -539,13 +564,45 @@ def frame_problem(data: bytes) -> str | None:
     return None
 
 
-def save_lines(
-    conn: psycopg.Connection, session_id: int, sentences: list[live.Sentence]
-) -> list[dict]:
+Heard = list[tuple[live.Sentence, str | None]]  # each new line + its speaker
+
+
+def hear(
+    session_id: int,
+    transcriber: live.LiveTranscriber,
+    samples: np.ndarray | None,
+) -> Heard:
+    """New audio in (None = the stream ended), finished lines out, with speakers.
+
+    Slow (VAD, Whisper, voice prints), so call it in a thread.
+    """
+    if samples is None:
+        sentences = transcriber.finish()
+    else:
+        if settings.speaker_detect:
+            # Saved for the speaker check after Stop. Deleted after that.
+            speakers.save_audio(session_id, transcriber.cutter.now_sec, samples)
+        sentences = transcriber.add_audio(samples)
+    if not settings.speaker_detect:
+        return [(s, None) for s in sentences]
+    tracker = speakers.tracker_for(session_id)
+    return [
+        (
+            s,
+            tracker.label(
+                speakers.voice_print(transcriber.audio_between(s.start, s.end)),
+                s.end - s.start,
+            ),
+        )
+        for s in sentences
+    ]
+
+
+def save_lines(conn: psycopg.Connection, session_id: int, heard: Heard) -> list[dict]:
     """Save each finished sentence as a line. Return the frames to send."""
     frames = []
-    for s in sentences:
-        line_id = db.add_line(conn, session_id, s.start, s.end, s.text)
+    for s, speaker in heard:
+        line_id = db.add_line(conn, session_id, s.start, s.end, s.text, speaker)
         frames.append(
             {
                 "type": "line",
@@ -553,6 +610,7 @@ def save_lines(
                 "start": s.start,
                 "end": s.end,
                 "text": s.text,
+                "speaker": speaker,
             }
         )
     return frames
@@ -659,15 +717,15 @@ async def _listen_loop(
                     await send_error(ws, problem)
                     continue
                 # VAD and Whisper are slow, so they run in a separate thread.
-                sentences = await asyncio.to_thread(
-                    transcriber.add_audio, pcm_to_samples(data)
+                heard = await asyncio.to_thread(
+                    hear, session_id, transcriber, pcm_to_samples(data)
                 )
-                await send_frames(ws, save_lines(conn, session_id, sentences))
+                await send_frames(ws, save_lines(conn, session_id, heard))
                 continue
 
             if _is_stop(message.get("text")):
-                sentences = await asyncio.to_thread(transcriber.finish)
-                await send_frames(ws, save_lines(conn, session_id, sentences))
+                heard = await asyncio.to_thread(hear, session_id, transcriber, None)
+                await send_frames(ws, save_lines(conn, session_id, heard))
                 await ws.close(code=1000)
                 return
 
@@ -678,8 +736,8 @@ async def _listen_loop(
     except WebSocketDisconnect:
         # The connection dropped. Save what is left in the buffer.
         # We cannot send it now. The client can load it later.
-        sentences = await asyncio.to_thread(transcriber.finish)
-        save_lines(conn, session_id, sentences)
+        heard = await asyncio.to_thread(hear, session_id, transcriber, None)
+        save_lines(conn, session_id, heard)
 
 
 def _is_stop(text: str | None) -> bool:

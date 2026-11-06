@@ -10,6 +10,13 @@ If the server stops or crashes, launchd starts it again after 10 seconds.
 
 ## Install (one time)
 
+The voice model for "who is speaking" is not in git. Download it once (38 MB):
+
+```
+mkdir -p ~/Projects/listen-and-explain/server/models
+curl -L -o ~/Projects/listen-and-explain/server/models/nemo_en_titanet_small.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx
+```
+
 First stop the server if it runs in a terminal (Ctrl+C). Then:
 
 ```
