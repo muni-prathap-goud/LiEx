@@ -90,6 +90,11 @@ struct APIClient {
         try JSONDecoder.server.decode([WordItem].self, from: try await get("words"))
     }
 
+    /// A few words to learn today. The server keeps the same words all day.
+    func todayWords() async throws -> [WordItem] {
+        try JSONDecoder.server.decode([WordItem].self, from: try await get("words/today"))
+    }
+
     func setStar(lineId: Int, starred: Bool) async throws {
         _ = try await post("lines/\(lineId)/star", json: ["starred": starred])
     }

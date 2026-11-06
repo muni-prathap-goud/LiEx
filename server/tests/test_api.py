@@ -5,7 +5,7 @@ Whisper is real (on the short test recording).
 """
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -512,6 +512,69 @@ def test_words_stay_when_session_is_deleted(client, conn):
     assert words[0]["phrase"] == "touch base"
     assert words[0]["session_id"] is None
     assert words[0]["session_title"] is None
+
+
+# ---------- GET /words/today ----------
+
+
+def test_words_today_new_words_first_and_same_all_day(client, conn):
+    session_id = db.create_session(conn)
+    add_word(conn, session_id, "shown before", days_ago=9)
+    conn.execute("UPDATE words SET last_shown = current_date - 3")
+    add_word(conn, session_id, "first", days_ago=5)
+    add_word(conn, session_id, "second", days_ago=4)
+
+    picked = client.get("/words/today", params={"count": 2}).json()
+    assert [w["phrase"] for w in picked] == ["first", "second"]
+
+    # Asking again on the same day gives the same words.
+    again = client.get("/words/today", params={"count": 2}).json()
+    assert again == picked
+
+
+def test_words_today_next_day_brings_other_words(conn):
+    session_id = db.create_session(conn)
+    for i in range(4):
+        add_word(conn, session_id, f"word {i}", days_ago=10 - i)
+    day1 = date(2026, 11, 1)
+
+    first = db.words_for_day(conn, day1, 2)
+    second = db.words_for_day(conn, day1 + timedelta(days=1), 2)
+    third = db.words_for_day(conn, day1 + timedelta(days=2), 2)
+
+    assert [w["phrase"] for w in first] == ["word 0", "word 1"]
+    assert [w["phrase"] for w in second] == ["word 2", "word 3"]
+    # All words were shown once: the ones shown longest ago come back.
+    assert [w["phrase"] for w in third] == ["word 0", "word 1"]
+
+
+def test_words_today_same_phrase_counts_once(client, conn):
+    a = db.create_session(conn)
+    b = db.create_session(conn)
+    add_word(conn, a, "touch base", days_ago=2)
+    add_word(conn, b, "Touch base", days_ago=1)
+    add_word(conn, b, "on the same page")
+
+    picked = client.get("/words/today").json()
+    assert sorted(w["phrase"].lower() for w in picked) == [
+        "on the same page",
+        "touch base",
+    ]
+
+
+def test_words_today_adds_words_saved_later_in_the_day(conn):
+    session_id = db.create_session(conn)
+    add_word(conn, session_id, "early")
+    day = date(2026, 11, 5)
+    assert len(db.words_for_day(conn, day, 3)) == 1
+
+    add_word(conn, session_id, "later")
+    assert {w["phrase"] for w in db.words_for_day(conn, day, 3)} == {"early", "later"}
+
+
+def test_words_today_empty_and_bad_count(client):
+    assert client.get("/words/today").json() == []
+    assert client.get("/words/today", params={"count": 0}).status_code == 422
 
 
 # ---------- /sessions/{id}/stop and the summary ----------

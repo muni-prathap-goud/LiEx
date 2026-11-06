@@ -283,6 +283,23 @@ def list_words(
     return [WordListItem(**row) for row in db.list_words(conn, since, limit)]
 
 
+class TodayWordOut(WordOut):
+    id: int
+    created_at: datetime
+
+
+@router.get("/words/today")
+def words_for_today(
+    conn: Conn, count: Annotated[int, Query(ge=1, le=20)] = 5
+) -> list[TodayWordOut]:
+    """A few saved words to learn today. The same words all day; new ones tomorrow.
+
+    Words never shown come first, then the ones shown longest ago.
+    "Today" is the Mac's own date.
+    """
+    return [TodayWordOut(**row) for row in db.words_for_day(conn, date.today(), count)]
+
+
 # ---------- /lines/{id}/star and /lines/{id}/speaker ----------
 
 

@@ -54,6 +54,9 @@ CREATE TABLE IF NOT EXISTS words (
   example     TEXT,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- The day this word was last in "Words for today". Added in Phase 5.
+ALTER TABLE words ADD COLUMN IF NOT EXISTS last_shown DATE;
 """
 
 # Columns we return for a line. We skip "search": it is only for Postgres.
@@ -282,6 +285,56 @@ def list_words(
         """,
         {"since": since, "limit": limit},
     ).fetchall()
+
+
+# The same phrase can be saved in two meetings. lower(phrase) makes them one word.
+_TODAY_WORDS = """
+    SELECT DISTINCT ON (lower(phrase)) id, phrase, meaning, example, created_at
+    FROM words WHERE last_shown = %(day)s
+    ORDER BY lower(phrase), id
+"""
+
+# Words not shown yet come first (oldest saved first), then the ones shown
+# longest ago. For a phrase saved twice, the newer last_shown counts.
+_NEXT_WORDS = """
+    SELECT p FROM (
+      SELECT DISTINCT ON (lower(phrase)) lower(phrase) AS p, last_shown, created_at, id
+      FROM words
+      WHERE lower(phrase) NOT IN (
+        SELECT lower(phrase) FROM words WHERE last_shown = %(day)s
+      )
+      ORDER BY lower(phrase), last_shown DESC NULLS LAST, id
+    ) AS one_per_phrase
+    ORDER BY last_shown NULLS FIRST, created_at, id
+    LIMIT %(n)s
+"""
+
+
+def words_for_day(conn: psycopg.Connection, day: date, count: int) -> list[Row]:
+    """Pick up to `count` words to learn on this day.
+
+    The pick is saved (last_shown = day), so it stays the same all day.
+    If the day has fewer than `count` words (new words came later), more are added.
+    """
+    with conn.transaction():
+        # Only one pick at a time, so two calls at once do not pick 10 words.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('words_for_day'))")
+        shown = conn.execute(_TODAY_WORDS, {"day": day}).fetchall()
+        missing = count - len(shown)
+        if missing > 0:
+            phrases = [
+                row["p"]
+                for row in conn.execute(
+                    _NEXT_WORDS, {"day": day, "n": missing}
+                ).fetchall()
+            ]
+            if phrases:
+                conn.execute(
+                    "UPDATE words SET last_shown = %s WHERE lower(phrase) = ANY(%s)",
+                    (day, phrases),
+                )
+                shown = conn.execute(_TODAY_WORDS, {"day": day}).fetchall()
+    return shown[:count]
 
 
 # ---------- Search ----------

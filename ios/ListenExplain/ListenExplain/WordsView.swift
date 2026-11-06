@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// The Words tab: saved words and phrases from all sessions, newest first.
+/// The Words tab: a few words to learn today, then all saved words, newest first.
 struct WordsView: View {
     @AppStorage(SettingsKey.serverURL) private var serverURL = DefaultSettings.serverURL
 
+    @State private var today: [WordItem] = []
     @State private var words: [WordItem] = []
     @State private var loading = false
     @State private var errorText: String?
@@ -15,13 +16,33 @@ struct WordsView: View {
                     Label(errorText, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
                 }
-                ForEach(words) { word in
-                    WordRow(
-                        phrase: word.phrase,
-                        meaning: word.meaning,
-                        example: word.example,
-                        note: note(for: word)
-                    )
+                if !today.isEmpty {
+                    Section {
+                        ForEach(today) { word in
+                            WordRow(
+                                phrase: word.phrase,
+                                meaning: word.meaning,
+                                example: word.example,
+                                note: nil
+                            )
+                        }
+                    } header: {
+                        Text("Words for today")
+                    } footer: {
+                        Text("New words come tomorrow.")
+                    }
+                }
+                if !words.isEmpty {
+                    Section("All words") {
+                        ForEach(words) { word in
+                            WordRow(
+                                phrase: word.phrase,
+                                meaning: word.meaning,
+                                example: word.example,
+                                note: note(for: word)
+                            )
+                        }
+                    }
                 }
             }
             .overlay {
@@ -29,7 +50,7 @@ struct WordsView: View {
                     ContentUnavailableView(
                         "No words yet",
                         systemImage: "text.book.closed",
-                        description: Text("New words and phrases are saved when you tap Stop. This comes in Phase 4.")
+                        description: Text("New words and phrases are saved when you tap Stop.")
                     )
                 }
             }
@@ -48,7 +69,9 @@ struct WordsView: View {
     private func load() async {
         loading = true
         do {
-            words = try await APIClient(serverURL: serverURL).words()
+            let api = try APIClient(serverURL: serverURL)
+            today = try await api.todayWords()
+            words = try await api.words()
             errorText = nil
         } catch {
             errorText = error.localizedDescription
