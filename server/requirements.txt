@@ -8,7 +8,12 @@ websockets>=13            # lets uvicorn accept WebSocket connections (WS /liste
 parakeet-mlx==0.7.0
 faster-whisper>=1.0
 
-# Who is speaking: voice prints (model file in server/models/, works offline)
+# Who is speaking: Nemotron-3-Diarization on the graphics chip (PyTorch + Transformers).
+# The model lives in the Hugging Face cache. librosa is needed by its audio step.
+torch==2.15.0
+transformers==5.22.2
+librosa>=0.11
+# Fallback speaker engine: voice prints (model file in server/models/)
 sherpa-onnx==2.0.1
 
 # Call Ollama on this Mac

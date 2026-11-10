@@ -215,13 +215,14 @@ def test_quick_speaker_names_come_while_someone_talks(client, conn):
     quick = [f for f in frames if f["type"] == "speaker"]
     assert quick, "no quick names were sent"
     assert {f["speaker"] for f in quick} <= {"Speaker 1", "Speaker 2"}
-    assert all(
-        f["end"] - f["start"] == pytest.approx(api.QUICK_SPEAKER_SEC) for f in quick
-    )
-    # A quick name only matches a voice already known: the first one comes after a line.
-    first_line = next(i for i, f in enumerate(frames) if f["type"] == "line")
-    first_quick = next(i for i, f in enumerate(frames) if f["type"] == "speaker")
-    assert first_line < first_quick
+    nemotron = settings.speaker_engine == "nemotron"
+    window = speakers.QUICK_SEC if nemotron else api.QUICK_SPEAKER_SEC
+    assert all(f["end"] - f["start"] == pytest.approx(window, abs=0.02) for f in quick)
+    if not nemotron:
+        # Voice prints only match a voice already known: the first name comes after a line.
+        first_line = next(i for i, f in enumerate(frames) if f["type"] == "line")
+        first_quick = next(i for i, f in enumerate(frames) if f["type"] == "speaker")
+        assert first_line < first_quick
 
 
 def test_speakers_count_is_saved_and_used(client, conn):

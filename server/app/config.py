@@ -70,6 +70,9 @@ class Settings:
     lookback_sec: float
     line_join_wait_sec: float
     speaker_detect: bool
+    speaker_engine: str
+    nemotron_model: str
+    speaker_latency: str
     speaker_model: Path
     speaker_threshold: float
     audio_dir: Path
@@ -114,6 +117,9 @@ def load_settings() -> Settings:
         lookback_sec=_get_float("LOOKBACK_SEC", 0.5),
         line_join_wait_sec=_get_float("LINE_JOIN_WAIT_SEC", 2.0),
         speaker_detect=_get_bool("SPEAKER_DETECT", True),
+        speaker_engine=_get_str("SPEAKER_ENGINE", "nemotron").strip().lower(),
+        nemotron_model=_get_str("NEMOTRON_MODEL", "nvidia/Nemotron-3-Diarization"),
+        speaker_latency=_get_str("SPEAKER_LATENCY", "very_low_latency").strip(),
         speaker_model=_get_path(
             "SPEAKER_MODEL",
             SERVER_DIR / "models" / "nemo_en_titanet_small.onnx",
@@ -123,6 +129,8 @@ def load_settings() -> Settings:
         keep_audio=_get_bool("KEEP_AUDIO", False),
         debug_log_text=_get_bool("DEBUG_LOG_TEXT", False),
     )
+    if settings.speaker_engine not in ("nemotron", "embeddings"):
+        raise ValueError("SPEAKER_ENGINE must be nemotron or embeddings.")
     if settings.stt_engine not in ("parakeet", "whisper"):
         raise ValueError("STT_ENGINE must be parakeet or whisper.")
     if settings.host == "0.0.0.0":

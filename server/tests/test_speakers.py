@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -223,3 +224,62 @@ def test_fix_speakers_uses_the_saved_speakers_count(conn):
     db.set_max_speakers(conn, session_id, 1)
     speakers.fix_speakers(conn, session_id)
     assert set(speaker_list(conn, session_id)) == {"Speaker 1"}
+
+
+# ---------- Nemotron engine: the timeline math (no model needed) ----------
+
+
+def fake_diarizer(monkeypatch) -> speakers.LiveDiarizer:
+    """A LiveDiarizer with the model calls replaced, so we can set the scores by hand."""
+    monkeypatch.setattr(
+        speakers,
+        "get_diarizer",
+        lambda: (SimpleNamespace(set_streaming_mode=lambda m: None), None, "cpu"),
+    )
+    d = speakers.LiveDiarizer()
+    return d
+
+
+def scores(*slots_per_frame: int | None) -> np.ndarray:
+    """One frame per entry: the given slot is talking (0.9), the others are quiet."""
+    out = np.full((len(slots_per_frame), 8), 0.1, dtype=np.float32)
+    for i, slot in enumerate(slots_per_frame):
+        if slot is not None:
+            out[i, slot] = 0.9
+    return out
+
+
+def test_diarizer_label_is_the_slot_that_talks_most(monkeypatch):
+    d = fake_diarizer(monkeypatch)
+    d._marks = [(0, 10.0)]  # frame 0 is session second 10
+    d._scores = scores(*([0] * 50 + [1] * 50 + [1] * 20 + [None] * 30))  # 1.5 s
+    assert d.label(10.0, 10.5) == "Speaker 1"
+    assert d.label(10.5, 11.2) == "Speaker 2"
+    assert d.label(11.2, 11.5) == "Speaker 2"  # nobody scored: same as the line before
+    assert d.label(10.0, 11.2) == "Speaker 2"  # 70 frames of slot 1 vs 50 of slot 0
+
+
+def test_diarizer_handles_a_time_jump_after_a_reconnect(monkeypatch):
+    d = fake_diarizer(monkeypatch)
+    d._marks = [(0, 0.0), (100, 60.0)]  # after frame 100 the audio continues at 60 s
+    d._scores = scores(*([0] * 100 + [2] * 100))
+    assert d.label(0.0, 1.0) == "Speaker 1"
+    assert d.label(60.0, 61.0) == "Speaker 3"
+
+
+def test_diarizer_max_speakers_and_rename(monkeypatch):
+    d = fake_diarizer(monkeypatch)
+    d.max_speakers = 2
+    d._marks = [(0, 0.0)]
+    d._scores = scores(*([3] * 40 + [1] * 10))  # slot 3 talks most, but only 2 people
+    assert d.label(0.0, 0.5) == "Speaker 2"
+    d.rename("Speaker 2", "Anna")
+    assert d.label(0.0, 0.5) == "Anna"
+    assert d.speaking_now() == (0.0, 0.5, "Anna")
+
+
+def test_diarizer_speaking_now_is_none_when_quiet(monkeypatch):
+    d = fake_diarizer(monkeypatch)
+    d._marks = [(0, 0.0)]
+    d._scores = scores(*([None] * 50))
+    assert d.speaking_now() is None

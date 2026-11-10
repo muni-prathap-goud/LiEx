@@ -22,6 +22,7 @@ def test_audio_dir(tmp_path):
     object.__setattr__(settings, "audio_dir", real[0])
     object.__setattr__(settings, "keep_audio", real[1])
     speakers._trackers.clear()
+    speakers._diarizers.clear()
 
 
 @pytest.fixture

@@ -581,15 +581,23 @@ def hear(
 
     Slow (VAD, Whisper, voice prints), so call it in a thread.
     """
+    nemotron = settings.speaker_detect and settings.speaker_engine == "nemotron"
     if samples is None:
         sentences = transcriber.finish()
+        if nemotron:
+            speakers.diarizer_for(session_id).finish()
     else:
         if settings.speaker_detect:
             # Saved for the speaker check after Stop. Deleted after that.
             speakers.save_audio(session_id, transcriber.cutter.now_sec, samples)
+        if nemotron:
+            speakers.diarizer_for(session_id).add(transcriber.cutter.now_sec, samples)
         sentences = transcriber.add_audio(samples)
     if not settings.speaker_detect:
         return [(s, None) for s in sentences]
+    if nemotron:
+        diarizer = speakers.diarizer_for(session_id)
+        return [(s, diarizer.label(s.start, s.end)) for s in sentences]
     tracker = speakers.tracker_for(session_id)
     return [
         (
@@ -615,6 +623,12 @@ def quick_speaker(session_id: int, transcriber: live.LiveTranscriber) -> dict | 
     """
     if not settings.speaker_detect or not transcriber.cutter.speech_waiting:
         return None
+    if settings.speaker_engine == "nemotron":
+        now = speakers.diarizer_for(session_id).speaking_now()
+        if now is None:
+            return None
+        start, end, name = now
+        return {"type": "speaker", "start": start, "end": end, "speaker": name}
     end = transcriber.cutter.now_sec
     start = end - QUICK_SPEAKER_SEC
     vector = speakers.voice_print(transcriber.audio_between(start, end))
@@ -683,7 +697,11 @@ async def listen(
 
         if speakers_count is not None:
             db.set_max_speakers(conn, session_id, speakers_count)
-        speakers.tracker_for(session_id, speakers_count or session["max_speakers"])
+        count = speakers_count or session["max_speakers"]
+        if settings.speaker_engine == "nemotron":
+            speakers.diarizer_for(session_id, count)
+        else:
+            speakers.tracker_for(session_id, count)
 
         # Times continue from the session start, also after a reconnect.
         # The last lines (if any) give Whisper context after a reconnect.

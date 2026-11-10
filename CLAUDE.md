@@ -49,6 +49,7 @@ Mac Mini
 | Mac hardware | Mac Mini, Apple M4, 16 GB RAM | |
 | Server | Python 3.11+, FastAPI, uvicorn | |
 | Speech to text | **Parakeet TDT 0.6B v2** via `parakeet-mlx` (Apple MLX, on the graphics chip). Fallback: faster-whisper `small.en` on the CPU (`STT_ENGINE=whisper`). | Word-level timestamps from both. Parakeet: beam search (`STT_BEAM`, 4) with the names in `WHISPER_WORDS` boosted (`STT_BOOST`, 3.0). `WHISPER_OFFLINE=true`: only the model files already on the Mac are used (Parakeet lives in the Hugging Face cache), so the server never goes to the internet. |
+| Who is speaking | **Nemotron-3-Diarization** via PyTorch + Transformers (MPS). Fallback: sherpa-onnx voice prints (`SPEAKER_ENGINE=embeddings`). | See "Who is speaking" below. |
 | Language model | Ollama with **`gemma4:12b-it-qat`** (default, 7.4 GB). `llama3.1:8b` (5 GB) is the lighter fallback. | Model name comes from `.env`, not hard-coded. Thinking mode is turned off (`think: false`) for Qwen3/Gemma 4 models. |
 | Database | PostgreSQL 17 (Homebrew), driver `psycopg` 3 | Runs on the Mac, listens on `127.0.0.1` only. Databases: `listen` (real) and `listen_test` (tests). |
 | MCP | Official MCP Python SDK (`mcp`), streamable HTTP transport | |
@@ -85,7 +86,7 @@ listen-and-explain/
 │  ├─ web_test/
 │  │  ├─ index.html       browser test page
 │  │  └─ pcm-worker.js    AudioWorklet that outputs raw 16 kHz PCM
-│  ├─ models/           voice model for speaker detection (not in git)
+│  ├─ models/           voice model for the fallback speaker engine (not in git)
 │  ├─ requirements.txt
 │  └─ .env.example
 ├─ ios/ListenExplain/     Xcode project (SwiftUI)
@@ -253,7 +254,11 @@ The full prompt text is in `prompts.py`. Main ideas:
 
 ## Who is speaking (`speakers.py`)
 
-- Library: `sherpa-onnx` (no PyTorch). Voice model: `nemo_en_titanet_small.onnx` (38 MB) in `server/models/`, path in `SPEAKER_MODEL`. Download once from the sherpa-onnx GitHub releases (`speaker-recongition-models`). Works offline after that. `SPEAKER_DETECT=false` turns it all off.
+- **Engine (default): `nemotron`** = NVIDIA Nemotron-3-Diarization (~100M params) through PyTorch + Transformers on the Mac's graphics chip (MPS). One model listens to the whole conversation and scores, every 10 ms, which of 8 speaker slots is talking. Slots are ordered by who spoke first (slot 0 = "Speaker 1"). Model files live in the Hugging Face cache (download once with `WHISPER_OFFLINE=false`). `SPEAKER_LATENCY` picks the live wait: 0.32 / 0.64 (default) / 1.04 s.
+  - Live: each new line takes the slot that talks most during its time. Nobody scored → the speaker of the line before. The quick name is the slot that talked in the last 0.5 s. A reconnect jumps in time; `marks` map frames to session seconds.
+  - After Stop: one streaming pass (1.04 s setting) over the saved audio, then one label per line. Typed names win (`_names_for`).
+  - Measured (2026-11-09): 12/12 turns right on a 3-voice test, clean and with room noise; ~90 ms per 0.5 s of audio together with Parakeet; ~0.5 GB extra memory (PyTorch included).
+- **Fallback engine: `embeddings`** = `sherpa-onnx` voice prints (no PyTorch). Voice model: `nemo_en_titanet_small.onnx` (38 MB) in `server/models/`, path in `SPEAKER_MODEL`. The notes below describe this engine. `SPEAKER_DETECT=false` turns speakers off.
 - **Live:** each new line gets a voice print (~50 ms). It is compared with the voices of this session. Score ≥ `SPEAKER_THRESHOLD` (0.4) → the same "Speaker N". Else a new speaker. A line under 1 s ("Okay.") never makes a new speaker; it goes to the closest voice. No voice print (too short) → same as the line before.
 - **Meeting audio** is saved while listening to `AUDIO_DIR/session-{id}.pcm` (raw 16-bit PCM, byte place = session time; folder 700, file 600). It is deleted right after the check after Stop. `KEEP_AUDIO=true` keeps it (testing only).
 - **How many people:** picked on the phone before Listen (`?speakers=N`). Live and after Stop, never more speakers than N: a new voice goes to the closest known one.
@@ -402,6 +407,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 17 | Live words while people talk | The Live screen shows the phone's own text (Apple SpeechAnalyzer, on the phone, iOS 26+): one style, never cleared or replaced. Each piece has exact times, so it gets the speaker (and star, name) of the Mac lines at the same time. A bubble starts on a new speaker or a 10 s pause. Explain on live text sends the text. History, summary, words and search use the Mac's Whisper lines. No iOS 26: the Live screen shows the Mac lines. | I wanted to see the words as they are said, like dictation, in one smooth text. A first try (gray preview replaced by Mac lines) felt like two things and missed short replies. The phone text is local and never saved. Decided 2026-11-08. |
 | 18 | Speech-to-text engine | Parakeet TDT 0.6B v2 on MLX (graphics chip), beam search with the word list boosted at 3.0. Whisper `small.en` stays as a fallback behind `STT_ENGINE`. | Measured on this Mac (2026-11-09): 0.25 s per chunk vs 1.5 s for Whisper on the CPU; live delay 1.8 s avg / 3.0 s max vs 2.7 / 4.8. On a test with computer voices Whisper was a little more accurate (5.7% vs 7.7% wrong words); published tests on real meetings favor Parakeet, and real recordings decide. Boost 5+ breaks the text. Research report: `reports/Local speech and LLM model choices.md`. |
 | 19 | Language model | Gemma 4 12B (QAT, 4-bit) via Ollama. Fallback `llama3.1:8b`. | Measured on this Mac on 3 saved sessions (2026-11-09): Gemma 4 12B gave the most faithful summaries (all topics, right decisions and to-dos, fewest invented details). Cost: 7.4 GB (llama 5.0), 13 tok/s, first Explain words after 1.0 s (llama 0.6 s). Qwen3.5 9B q4 fits in 4.7 GB but dropped the Decisions/To do blocks on one session every time. Qwen3.5 4B and Gemma 4 E4B missed idioms or broke the format; Qwen3 8B invented details; gpt-oss-20b needs 14 GB. Full table in `reports/`. Close Xcode (3 GB) during meetings. |
+| 20 | Speaker engine | Nemotron-3-Diarization (PyTorch + Transformers on MPS) by default; sherpa-onnx voice prints stay as `SPEAKER_ENGINE=embeddings`. | Tested 2026-11-09 in a separate folder first: 12/12 turns right clean and noisy, ~50 ms compute per step, under 1 GB with PyTorch. The voice-print engine split one person into many on real far-away audio. PyTorch is a heavy package (1 GB on disk), accepted for this gain. NeMo-Speech.cpp (NVIDIA's C++ runtime, no PyTorch, can also do streaming ASR + speakers + name boosting in one server) is a later experiment. |
 
 ## Non-negotiables (please re-read before every change)
 
