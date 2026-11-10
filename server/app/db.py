@@ -60,6 +60,10 @@ ALTER TABLE words ADD COLUMN IF NOT EXISTS last_shown DATE;
 
 -- How many people talk (the user picks it before Listen). NULL = not sure.
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS max_speakers INT;
+
+-- The speaker label a line got live. The check after Stop may change `speaker`,
+-- but never this one, so the two can be compared.
+ALTER TABLE lines ADD COLUMN IF NOT EXISTS speaker_live TEXT;
 """
 
 # Columns we return for a line. We skip "search": it is only for Postgres.
@@ -157,9 +161,9 @@ def add_line(
     speaker: str | None = None,
 ) -> int:
     row = conn.execute(
-        "INSERT INTO lines (session_id, start_sec, end_sec, text, speaker)"
-        " VALUES (%s, %s, %s, %s, %s) RETURNING id",
-        (session_id, start_sec, end_sec, text, speaker),
+        "INSERT INTO lines (session_id, start_sec, end_sec, text, speaker, speaker_live)"
+        " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+        (session_id, start_sec, end_sec, text, speaker, speaker),
     ).fetchone()
     return row["id"]
 

@@ -120,6 +120,7 @@ CREATE TABLE lines (
   text        TEXT NOT NULL,
   speaker     TEXT,                        -- "Speaker 1" (from the voice) or a name I typed
   starred     BOOLEAN NOT NULL DEFAULT false,
+  speaker_live TEXT,                       -- the label the line got live; the after-Stop pass changes `speaker`, never this
   -- Search data. Postgres fills and updates this by itself. No triggers needed.
   search      TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', text)) STORED
 );

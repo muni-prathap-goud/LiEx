@@ -12,6 +12,7 @@ After Stop: all lines are labeled again with the saved audio (more accurate), an
 the audio file is deleted. Names the user typed (like "John") are never changed.
 """
 
+import logging
 import os
 import re
 import threading
@@ -23,6 +24,8 @@ import sherpa_onnx
 
 from app import db, stt
 from app.config import settings
+
+log = logging.getLogger(__name__)
 
 SAMPLE_RATE = stt.SAMPLE_RATE
 # Below this, the audio is too short for any voice print.
@@ -244,6 +247,13 @@ def fix_speakers(conn: psycopg.Connection, session_id: int) -> None:
             if name != row["speaker"]
         ]
         db.set_speakers(conn, changes)
+        # Counts only, never text: lets us see what the after-Stop pass did.
+        log.info(
+            "session %s: speaker check after Stop changed %d of %d lines",
+            session_id,
+            len(changes),
+            len(rows),
+        )
     if not settings.keep_audio:
         delete_audio(session_id)
     forget(session_id)

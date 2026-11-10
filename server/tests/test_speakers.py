@@ -283,3 +283,28 @@ def test_diarizer_speaking_now_is_none_when_quiet(monkeypatch):
     d._marks = [(0, 0.0)]
     d._scores = scores(*([None] * 50))
     assert d.speaking_now() is None
+
+
+def test_live_label_is_kept_when_the_after_stop_pass_changes_it(conn):
+    session_id = add_two_voice_session(
+        conn, ["Speaker 1", "Speaker 2", "Speaker 2", "Speaker 1", "Speaker 1"]
+    )
+    speakers.fix_speakers(conn, session_id)
+    rows = conn.execute(
+        "SELECT speaker, speaker_live FROM lines WHERE session_id = %s ORDER BY start_sec",
+        (session_id,),
+    ).fetchall()
+    assert [r["speaker_live"] for r in rows] == [
+        "Speaker 1",
+        "Speaker 2",
+        "Speaker 2",
+        "Speaker 1",
+        "Speaker 1",
+    ]
+    assert [r["speaker"] for r in rows] == [
+        "Speaker 1",
+        "Speaker 2",
+        "Speaker 1",
+        "Speaker 1",
+        "Speaker 2",
+    ]
