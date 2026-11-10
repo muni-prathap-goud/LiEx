@@ -238,7 +238,7 @@ The full prompt text is in `prompts.py`. Main ideas:
 - **Format** (both final prompts): one bold block per topic (`**Topic name**` + points), then `**Decisions**`, `**To do**` (`task (person, when)`), and `**Starred lines**` (only if there are any). No title. No other sections.
 - **The LLM decides** how many topics and points, from the content, not from the meeting length. A small topic gets one point. Do not split one subject into many topics.
 - **Rules:** cover the whole meeting, also the end. Keep results (what worked, what did not, what is down, numbers, dates, times). If something changed later, give the final result. A decision is anything they agreed on (a new date, a plan, "not now, later"). A task is anything someone will do, must do, or sent someone to do ("I'll look into it", "I'll send someone to fix it", "check it again tomorrow"). All tasks in one To do block at the end. Points in its own short words (at most 15), never copied lines. A name only mentioned is not a topic. Only write what was said; write "None." if there really is nothing.
-- First real meeting (2026-11-09, network ops stand-up): "never invent tasks" made the 8B model write "To do: None." for a meeting with 6 tasks, and it dropped the last third. Fixed with the task definition and "cover the whole meeting".
+- First real work meeting: "never invent tasks" made the 8B model write "To do: None." for a meeting with 6 tasks, and it dropped the last third. Fixed with the task definition and "cover the whole meeting".
 - Speaker names tagged by hand go in as `John: text`.
 - Summaries use **temperature 0** (Explain keeps 0.3). Same lines → same summary. In tests it split topics less and kept the right result.
 

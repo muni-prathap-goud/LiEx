@@ -10,6 +10,9 @@ If the server stops or crashes, launchd starts it again after 10 seconds.
 
 ## Install (one time)
 
+The two `.plist` files have my home folder in their paths (`/Users/muniprathapmurari`).
+If you use this on your own Mac, change that to your home folder first.
+
 The voice model for "who is speaking" is not in git. Download it once (38 MB):
 
 ```

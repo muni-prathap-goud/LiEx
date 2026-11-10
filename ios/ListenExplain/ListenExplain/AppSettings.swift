@@ -10,7 +10,7 @@ enum SettingsKey {
 
 /// Values we use until the user changes them in Settings.
 enum DefaultSettings {
-    /// The Mac Mini on the private Tailscale network. Only my own devices can open it.
+    /// Your Mac on your private Tailscale network. Set the real address once in Settings.
     static let serverURL = "https://your-mac.your-tailnet.ts.net"
     static let keepScreenOn = true
     static let speakersCount = 0

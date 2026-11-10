@@ -295,7 +295,7 @@ def _words_for_chunk(chunk: str, client: httpx.Client) -> list[dict]:
 def _looks_like_a_name(phrase: str, lines: list[str]) -> bool:
     """True if a word of the phrase is a name or a short form in the meeting text.
 
-    "ABC", "PRs", "XYZ": more than one capital letter. "Zentek", "Acme": a capital
+    "ABC", "PRs", "XYZ": more than one capital letter. "Acme", "Zentek": a capital
     letter in the middle of a sentence. (At the start of a sentence a capital is normal.)
     """
     words = {_clean(w) for w in phrase.split()}
