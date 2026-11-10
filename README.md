@@ -11,9 +11,12 @@ I built it for myself, with Claude Code as a helper. It is a hobby project, not 
 
 ![Live lines and Explain in the app](docs/demo.gif)
 
-[Watch the demo video (1 min 40 s)](docs/demo.mp4):
-live lines with speakers, Explain, Stop, and the summary. Recorded in the iPhone Simulator
-with a made-up meeting spoken by Mac voices, so no real people are in it.
+[Watch the demo video (1 min 27 s)](docs/demo.mp4): lines with speakers, Explain, Stop, and the summary.
+Recorded in the iPhone Simulator. The meeting audio is a 2-minute excerpt of a real meeting
+from the [AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/) (meeting ES2002a,
+CC BY 4.0). One thing the Simulator cannot show: on a real iPhone the words also appear
+word by word while people talk (the phone's own speech engine); here you only see the
+Mac's lines, which follow 1 to 3 seconds later.
 
 ## What it does
 

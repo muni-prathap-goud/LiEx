@@ -432,6 +432,8 @@ enum DemoMode {
 
     static var isOn: Bool { wavPath != nil }
     static var scripted: Bool { CommandLine.arguments.contains("-demoScript") }
+    /// Also run the phone's own live words (needs the speech engine in the Simulator).
+    static var phoneWords: Bool { CommandLine.arguments.contains("-demoPhoneWords") }
 
     static func capture() -> AudioSource? {
         wavPath.map { DemoCapture(path: $0) }
@@ -448,10 +450,11 @@ enum DemoMode {
         let wait = { (s: Double) in try? await Task.sleep(for: .seconds(s)) }
         await wait(2)
         await live.start(serverURL: serverURL, speakers: 4)
-        // Explain the third line once it is there.
+        // Explain the longest of the first three lines once they are there.
         while live.lines.count < 3 { await wait(0.5) }
         await wait(1.5)
-        NotificationCenter.default.post(name: explain, object: live.lines[2])
+        let line = live.lines.prefix(3).max { $0.text.count < $1.text.count }!
+        NotificationCenter.default.post(name: explain, object: line)
         await wait(16)
         NotificationCenter.default.post(name: closeExplain, object: nil)
         // Let the rest of the recording play, then Stop.

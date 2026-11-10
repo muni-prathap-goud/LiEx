@@ -243,7 +243,7 @@ final class LiveModel {
     /// cannot run, the Live screen shows the Mac lines.
     private func startPhoneWords() {
         #if DEBUG
-        if DemoMode.isOn {  // the Simulator has no on-device speech engine
+        if DemoMode.isOn && !DemoMode.phoneWords {  // the Simulator may lack the speech engine
             capture.onSamples = nil
             return
         }

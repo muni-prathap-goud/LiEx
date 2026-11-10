@@ -5,8 +5,10 @@ We never log transcript text or explanations.
 
 import asyncio
 import json
+import logging
 import shutil
 import tempfile
+import time
 from collections.abc import Iterator
 from datetime import date, datetime
 from pathlib import Path
@@ -31,6 +33,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app import db, export, live, llm, speakers, stt, summary
 from app.config import settings
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -764,6 +768,10 @@ async def _keep_model_warm(first_line: asyncio.Event | None = None) -> None:
         await asyncio.sleep(keep_warm_every_sec())
 
 
+# One 0.5 s audio frame should take well under 0.5 s of work. Log it if it takes longer.
+SLOW_FRAME_SEC = 1.0
+
+
 async def _listen_loop(
     ws: WebSocket,
     conn: psycopg.Connection,
@@ -785,15 +793,25 @@ async def _listen_loop(
                     await send_error(ws, problem)
                     continue
                 # VAD and Whisper are slow, so they run in a separate thread.
+                t0 = time.monotonic()
                 heard = await asyncio.to_thread(
                     hear, session_id, transcriber, pcm_to_samples(data)
                 )
+                t1 = time.monotonic()
                 await send_frames(ws, save_lines(conn, session_id, heard))
                 if heard and first_line is not None:
                     first_line.set()
                 hint = await asyncio.to_thread(quick_speaker, session_id, transcriber)
                 if hint:
                     await ws.send_json(hint)
+                t2 = time.monotonic()
+                if t2 - t0 > SLOW_FRAME_SEC:  # counts only, never text
+                    log.warning(
+                        "slow frame in session %s: hear %.2fs, save+quick name %.2fs",
+                        session_id,
+                        t1 - t0,
+                        t2 - t1,
+                    )
                 continue
 
             if _is_stop(message.get("text")):
