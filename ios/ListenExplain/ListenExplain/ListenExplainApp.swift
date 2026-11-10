@@ -9,6 +9,12 @@ struct ListenExplainApp: App {
         WindowGroup {
             ContentView()
                 .environment(live)
+                #if DEBUG
+                .task {
+                    let url = UserDefaults.standard.string(forKey: SettingsKey.serverURL)
+                    await DemoMode.run(live, serverURL: url ?? DefaultSettings.serverURL)
+                }
+                #endif
         }
     }
 }

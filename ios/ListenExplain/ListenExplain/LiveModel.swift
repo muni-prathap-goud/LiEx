@@ -76,7 +76,11 @@ final class LiveModel {
     /// How many people talk, picked before Listen. nil = not sure.
     private var speakersCount: Int?
 
-    private let capture = AudioCapture()
+    #if DEBUG
+    private let capture: AudioSource = DemoMode.capture() ?? AudioCapture()
+    #else
+    private let capture: AudioSource = AudioCapture()
+    #endif
     private var phoneWords: AnyObject?  // PhoneWords, on iOS 26+
     private let sender = FrameSender()
     // To find the phone time of a Mac line: the Mac counts session time from the
@@ -238,6 +242,12 @@ final class LiveModel {
     /// Until it is ready (the first time it downloads the language model), and if it
     /// cannot run, the Live screen shows the Mac lines.
     private func startPhoneWords() {
+        #if DEBUG
+        if DemoMode.isOn {  // the Simulator has no on-device speech engine
+            capture.onSamples = nil
+            return
+        }
+        #endif
         guard #available(iOS 26, *) else {
             capture.onSamples = nil
             return

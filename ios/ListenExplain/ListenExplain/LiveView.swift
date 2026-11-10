@@ -12,6 +12,9 @@ struct LiveView: View {
     @State private var explainNext: ExplainItem?
     @State private var newName = ""
     @State private var renaming: String?  // the speaker name to change everywhere
+    #if DEBUG
+    @State private var demoSession: DemoSession?
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -74,6 +77,20 @@ struct LiveView: View {
         .sheet(item: $explaining) { item in
             ExplainSheet(item: item)
         }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: DemoMode.explain)) { note in
+            if let line = note.object as? LiveLine { explaining = ExplainItem(line: line) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DemoMode.closeExplain)) { _ in
+            explaining = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: DemoMode.showSummary)) { note in
+            demoSession = (note.object as? Int).map { DemoSession(id: $0) }
+        }
+        .sheet(item: $demoSession) { session in
+            NavigationStack { SessionDetailView(sessionId: session.id) }
+        }
+        #endif
         .sheet(item: $picking, onDismiss: {
             // Open Explain only after the pick sheet is gone (one sheet at a time).
             if let item = explainNext {
@@ -673,3 +690,9 @@ func clock(_ seconds: Double) -> String {
     LiveView()
         .environment(LiveModel())
 }
+
+#if DEBUG
+struct DemoSession: Identifiable {
+    let id: Int
+}
+#endif

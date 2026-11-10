@@ -15,12 +15,21 @@ enum CaptureError: LocalizedError {
     }
 }
 
+/// Where the audio comes from: the mic, or (in a DEBUG demo) a recorded file.
+protocol AudioSource: AnyObject {
+    var onFrame: (@Sendable (Data) -> Void)? { get set }
+    var onPaused: (@Sendable (Bool) -> Void)? { get set }
+    var onSamples: (@Sendable ([Int16], Date) -> Void)? { get set }
+    func start() throws
+    func stop()
+}
+
 /// Mic → 16 kHz, mono, 16-bit PCM, in 0.5 s pieces.
 /// This is the same format the browser test page sends, so the server needs no changes.
 ///
 /// The audio comes on a separate audio thread, not the main thread.
 /// So this class is "nonisolated" and uses a lock for the shared parts.
-nonisolated final class AudioCapture: @unchecked Sendable {
+nonisolated final class AudioCapture: AudioSource, @unchecked Sendable {
     static let sampleRate = 16_000.0
     static let frameSamples = 8_000  // 0.5 s
 
@@ -370,3 +379,88 @@ nonisolated final class PhoneWords: @unchecked Sendable {
 private nonisolated final class Flag: @unchecked Sendable {
     var value = false
 }
+
+
+#if DEBUG
+// MARK: - Demo mode (DEBUG builds only)
+// Used to record the demo video in the Simulator, where there is no real mic:
+//   -demoWav /path/to/16khz-mono.wav   plays this file into the app as if it were the mic
+//   -demoScript                        taps Listen, Explain, Stop and opens the summary on a timer
+
+/// A fake mic: reads a 16 kHz mono 16-bit WAV and hands out 0.5 s pieces at real speed.
+nonisolated final class DemoCapture: AudioSource, @unchecked Sendable {
+    var onFrame: (@Sendable (Data) -> Void)?
+    var onPaused: (@Sendable (Bool) -> Void)?
+    var onSamples: (@Sendable ([Int16], Date) -> Void)?
+
+    private let samples: [Int16]
+    private let lock = NSLock()
+    private var running = false
+
+    init(path: String) {
+        let data = (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? Data()
+        let body = data.count > 44 ? data.dropFirst(44) : Data()  // skip the WAV header
+        samples = body.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+    }
+
+    func start() throws {
+        lock.withLock { running = true }
+        Thread.detachNewThread { [self] in
+            let frame = AudioCapture.frameSamples
+            var i = 0
+            while i < samples.count, lock.withLock({ running }) {
+                let piece = Array(samples[i ..< min(i + frame, samples.count)])
+                onSamples?(piece, Date())
+                onFrame?(piece.withUnsafeBufferPointer { Data(buffer: $0) })
+                i += frame
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
+    }
+
+    func stop() {
+        lock.withLock { running = false }
+    }
+}
+
+enum DemoMode {
+    static var wavPath: String? {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "-demoWav"), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+
+    static var isOn: Bool { wavPath != nil }
+    static var scripted: Bool { CommandLine.arguments.contains("-demoScript") }
+
+    static func capture() -> AudioSource? {
+        wavPath.map { DemoCapture(path: $0) }
+    }
+
+    static let explain = Notification.Name("demo.explain")
+    static let closeExplain = Notification.Name("demo.closeExplain")
+    static let showSummary = Notification.Name("demo.showSummary")
+
+    /// The timer script. Runs on the main actor; the UI reacts through notifications.
+    @MainActor
+    static func run(_ live: LiveModel, serverURL: String) async {
+        guard scripted, isOn else { return }
+        let wait = { (s: Double) in try? await Task.sleep(for: .seconds(s)) }
+        await wait(2)
+        await live.start(serverURL: serverURL, speakers: 4)
+        // Explain the third line once it is there.
+        while live.lines.count < 3 { await wait(0.5) }
+        await wait(1.5)
+        NotificationCenter.default.post(name: explain, object: live.lines[2])
+        await wait(16)
+        NotificationCenter.default.post(name: closeExplain, object: nil)
+        // Let the rest of the recording play, then Stop.
+        while live.phase == .listening, live.lines.count < 18 { await wait(1) }
+        await wait(2)
+        live.stop()
+        while live.phase != .idle { await wait(0.5) }
+        await wait(2)
+        NotificationCenter.default.post(name: showSummary, object: live.lastSessionId)
+    }
+}
+#endif
