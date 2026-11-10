@@ -4,7 +4,8 @@ uvicorn>=0.30
 python-multipart>=0.0.9   # needed for file upload (POST /transcribe)
 websockets>=13            # lets uvicorn accept WebSocket connections (WS /listen)
 
-# Speech to text
+# Speech to text: Parakeet on the Mac's graphics chip (default), Whisper as fallback
+parakeet-mlx==0.7.0
 faster-whisper>=1.0
 
 # Who is speaking: voice prints (model file in server/models/, works offline)

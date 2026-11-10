@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import api, db, llm, speakers
+from app import api, db, llm, speakers, stt
 from app.config import settings
 from app.main import app
 
@@ -156,12 +156,10 @@ def test_health_all_ok(client, monkeypatch):
     response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "status": "ok",
-        "whisper": "ok",
-        "ollama": "ok",
-        "database": "ok",
-    }
+    body = response.json()
+    assert body["stt_engine"] == stt.engine_name()
+    del body["stt_engine"]
+    assert body == {"status": "ok", "stt": "ok", "ollama": "ok", "database": "ok"}
 
 
 def test_health_shows_ollama_problem(client, monkeypatch):

@@ -48,7 +48,7 @@ Mac Mini
 |---|---|---|
 | Mac hardware | Mac Mini, Apple M4, 16 GB RAM | |
 | Server | Python 3.11+, FastAPI, uvicorn | |
-| Speech to text | faster-whisper, default `small.en` | VAD filter on. Word-level timestamps on. `WHISPER_OFFLINE=true`: only the model file already on the Mac is used, so the server never goes to the internet. whisper.cpp is the fallback if speed is a problem. |
+| Speech to text | **Parakeet TDT 0.6B v2** via `parakeet-mlx` (Apple MLX, on the graphics chip). Fallback: faster-whisper `small.en` on the CPU (`STT_ENGINE=whisper`). | Word-level timestamps from both. Parakeet: beam search (`STT_BEAM`, 4) with the names in `WHISPER_WORDS` boosted (`STT_BOOST`, 3.0). `WHISPER_OFFLINE=true`: only the model files already on the Mac are used (Parakeet lives in the Hugging Face cache), so the server never goes to the internet. |
 | Language model | Ollama with `llama3.1:8b` (default) | Model name comes from `.env`, not hard-coded. |
 | Database | PostgreSQL 17 (Homebrew), driver `psycopg` 3 | Runs on the Mac, listens on `127.0.0.1` only. Databases: `listen` (real) and `listen_test` (tests). |
 | MCP | Official MCP Python SDK (`mcp`), streamable HTTP transport | |
@@ -68,7 +68,7 @@ listen-and-explain/
 │  ├─ app/
 │  │  ├─ main.py          FastAPI app, mounts routes
 │  │  ├─ config.py        settings from .env (model names, paths, ports)
-│  │  ├─ stt.py           Whisper: audio → timed words → sentences
+│  │  ├─ stt.py           Parakeet (or Whisper): audio → timed words → sentences
 │  │  ├─ live.py          live audio cutter: buffer, VAD, 10 s max, look-back
 │  │  ├─ llm.py           Ollama client
 │  │  ├─ summary.py       end of session: make and save the summary (background job)
@@ -195,7 +195,7 @@ CREATE TABLE words (
    - After a cut at a pause, the look-back is only silence. Keep all words. (Whisper's time for the first word is often a little early. Dropping by time here would lose real words like "The".)
    - After a forced 10 s cut, the look-back is the end of the last chunk. Drop words whose middle is inside the look-back, so no word is saved twice.
    - A forced cut looks for the best point in the last 2 s: a 100 ms pause, or else the quietest 20 ms (the dip between two words). Never cut in the middle of a word if we can help it.
-5. Send the chunk to Whisper with word-level timestamps turned on. Also send:
+5. Send the chunk to the speech model (Parakeet; or Whisper) with word-level timestamps turned on. Whisper also gets:
    - **Context:** the last ~40 words said (`initial_prompt`). Helps topic, spelling and punctuation.
    - **Word list:** names and work words from `WHISPER_WORDS` in `.env`. Put them **inside the prompt text** ("Words: Priya, GTM. <context>"). Do **not** use Whisper's `hotwords` option: in a test, it made Whisper skip half of a chunk that started mid-speech.
 
@@ -205,7 +205,7 @@ CREATE TABLE words (
    - On chunks under 1.5 s, drop known noise phrases ("Thanks for watching!", "you", "Bye.", "um").
 6. **Group the timed words into sentences** using `sentence.py`. Walk through the words one by one. A word ending in `. ? !` closes the sentence, unless it is a short form (`Mr.`, `Mrs.`, `U.S.A.`, `p.m.`, etc.). `3.5` is safe because the dot is inside the word. Drop the look-back words before grouping.
 7. Each sentence gets `start_sec` from its first word and `end_sec` from its last word. No text matching is needed.
-8. **Hold short or cut-off lines.** A line with fewer than 4 words, or with no end mark, is held. If more speech comes within `LINE_JOIN_WAIT_SEC` (2 s), run Whisper again on the held audio + the new chunk together, and let Whisper decide if it is one sentence or two. If no speech comes, send the held line as it is. (Whisper adds a dot at the end of almost every chunk it hears alone, so joining by text does not work. Re-running on the joined audio does.)
+8. **Hold short or cut-off lines.** A line with fewer than 4 words, or with no end mark, is held. If more speech comes within `LINE_JOIN_WAIT_SEC` (2 s), run the model again on the held audio + the new chunk together, and let it decide if it is one sentence or two. If no speech comes, send the held line as it is. (Whisper adds a dot at the end of almost every chunk it hears alone, so joining by text does not work. Re-running on the joined audio does.) While a line is held, the cutter **hurries**: the next chunk is cut after 2.5 s of speech (`HELD_MAX_CHUNK_SEC`), not 10 s, so the join runs soon. Parakeet leaves cut-off sentences without an end mark (honest), so without the hurry a held line waited for the whole next chunk.
 9. Save each sentence as its own `lines` row.
 10. Send each line to the client as a `line` frame.
 11. On WebSocket drop: server flushes the buffer and ends the chunk cleanly. Client reconnects.

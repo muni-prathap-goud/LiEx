@@ -66,6 +66,9 @@ MADE_UP_MAX_SEC = 1.5
 HOLD_MIN_WORDS = 4
 # We never hold a line that is already this long (seconds).
 HOLD_MAX_SEC = 20.0
+# While a line is held, cut the next chunk this early (not at MAX_CHUNK_SEC), so the
+# join runs soon and the finished sentence goes out. Cheap now: Parakeet is fast.
+HELD_MAX_CHUNK_SEC = 2.5
 # How much past audio we keep, so we can run Whisper again on a held line.
 HISTORY_SEC = 30.0
 # When we run Whisper again, we start this much before the held line.
@@ -106,6 +109,7 @@ class AudioCutter:
 
         self._min_silence = int(settings.vad_min_silence_ms * SAMPLE_RATE / 1000)
         self._max_chunk = int(settings.max_chunk_sec * SAMPLE_RATE)
+        self._hurry: int | None = None  # a smaller max chunk, while a line is held
         self._lookback_size = int(settings.lookback_sec * SAMPLE_RATE)
         self._pad = int(PAD_SEC * SAMPLE_RATE)
 
@@ -117,6 +121,14 @@ class AudioCutter:
     def now_sec(self) -> float:
         """Session time at the end of the audio we got so far."""
         return self._buffer_start_sec + self.buffered_sec
+
+    def hurry(self, seconds: float | None) -> None:
+        """Cut the next chunks after `seconds` of speech, not MAX_CHUNK_SEC. None = normal."""
+        self._hurry = None if seconds is None else int(seconds * SAMPLE_RATE)
+
+    @property
+    def _chunk_limit(self) -> int:
+        return min(self._max_chunk, self._hurry) if self._hurry else self._max_chunk
 
     @property
     def speech_waiting(self) -> bool:
@@ -163,15 +175,16 @@ class AudioCutter:
             # A pause after speech: cut here.
             return self._take(min(size, last_end + self._pad), forced=False)
 
-        if size >= self._max_chunk:
+        if size >= self._chunk_limit:
             return self._take(self._forced_cut_point(), forced=True)
 
         return None
 
     def _forced_cut_point(self) -> int:
         """The buffer is full. Find the best place to cut in the last 2 seconds."""
-        search_from = self._max_chunk - int(SEARCH_SEC * SAMPLE_RATE)
-        window = self._buffer[: self._max_chunk]
+        limit = self._chunk_limit
+        search_from = max(0, limit - int(SEARCH_SEC * SAMPLE_RATE))
+        window = self._buffer[:limit]
 
         # 1. A short pause in the search area
         parts = find_speech(window, SHORT_PAUSE_MS)
@@ -314,8 +327,9 @@ class LiveTranscriber:
         if held is None:
             sentences = chunk_to_sentences(chunk, self._context())
         else:
-            # Run Whisper again on the held line + this chunk, as one piece of audio.
+            # Run the model again on the held line + this chunk, as one piece of audio.
             self._held = None
+            self.cutter.hurry(None)
             chunk_end = chunk.start_sec + chunk.audio.size / SAMPLE_RATE
             sentences = self._rerun(
                 max(self._sent_until_sec, held.start - RERUN_LEAD_SEC), chunk_end
@@ -326,6 +340,7 @@ class LiveTranscriber:
         *finished, last = sentences
         if should_hold(last):
             self._held = last
+            self.cutter.hurry(HELD_MAX_CHUNK_SEC)
         else:
             finished.append(last)
         return lines + self._send(finished)
@@ -354,6 +369,7 @@ class LiveTranscriber:
 
     def _send_held(self) -> list[Sentence]:
         held, self._held = self._held, None
+        self.cutter.hurry(None)
         return self._send([held]) if held is not None else []
 
     def _send(self, sentences: list[Sentence]) -> list[Sentence]:

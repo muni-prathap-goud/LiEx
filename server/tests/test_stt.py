@@ -1,10 +1,12 @@
 """Tests for app/stt.py. These run the real Whisper model, so they take a few seconds."""
 
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
 
+from app import stt
 from app.stt import AudioError, transcribe_file
 
 AUDIO_DIR = Path(__file__).parent / "audio"
@@ -56,18 +58,48 @@ def test_not_audio_gives_clear_error(tmp_path):
 
 
 def test_offline_mode_gives_clear_message_for_missing_model(monkeypatch):
-    from dataclasses import replace
-
-    from app import stt
-
     monkeypatch.setattr(
         stt,
         "settings",
-        replace(stt.settings, whisper_model="no-such-model-xyz", whisper_offline=True),
+        replace(
+            stt.settings,
+            stt_engine="whisper",
+            whisper_model="no-such-model-xyz",
+            whisper_offline=True,
+        ),
     )
-    stt.get_model.cache_clear()
+    stt.get_whisper.cache_clear()
     try:
         with pytest.raises(RuntimeError, match="is not on this Mac yet"):
             stt.get_model()
     finally:
-        stt.get_model.cache_clear()
+        stt.get_whisper.cache_clear()
+
+
+# ---------- Parakeet word pieces ----------
+
+
+def test_tokens_to_words_joins_pieces_into_words():
+    tokens = [
+        (" F", 0.0, 0.1),
+        ("r", 0.1, 0.2),
+        ("id", 0.2, 0.3),
+        ("ay", 0.3, 0.4),
+        (".", 0.4, 0.5),
+        (" the", 0.6, 0.7),
+        (" ", 0.7, 0.7),  # a bare space piece: the next piece starts a word
+        ("ve", 0.7, 0.8),
+        ("nd", 0.8, 0.9),
+        ("or", 0.9, 1.0),
+    ]
+    words = stt.tokens_to_words(tokens)
+    assert [w.text for w in words] == [" Friday.", " the", " vendor"]
+    assert (words[0].start, words[0].end) == (0.0, 0.5)
+    assert (words[2].start, words[2].end) == (0.7, 1.0)
+
+
+def test_engine_name_follows_the_setting(monkeypatch):
+    monkeypatch.setattr(stt, "settings", replace(stt.settings, stt_engine="whisper"))
+    assert stt.engine_name().startswith("whisper (")
+    monkeypatch.setattr(stt, "settings", replace(stt.settings, stt_engine="parakeet"))
+    assert stt.engine_name().startswith("parakeet (")

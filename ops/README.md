@@ -17,6 +17,9 @@ mkdir -p ~/Projects/listen-and-explain/server/models
 curl -L -o ~/Projects/listen-and-explain/server/models/nemo_en_titanet_small.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/nemo_en_titanet_small.onnx
 ```
 
+The speech-to-text model (Parakeet, 1.2 GB) downloads itself the first time the server
+starts with `WHISPER_OFFLINE=false` in `server/.env`. Set it back to `true` after that.
+
 First stop the server if it runs in a terminal (Ctrl+C). Then:
 
 ```

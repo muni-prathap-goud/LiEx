@@ -27,7 +27,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             db.init_db(conn)
     except psycopg.OperationalError as error:
         raise RuntimeError(api.DB_DOWN_MESSAGE) from error
-    stt.get_model()  # load Whisper once, now, not on the first request
+    stt.get_model()  # load the speech-to-text model once, now, not on the first request
     if settings.speaker_detect:
         speakers.get_extractor()  # the voice model, also once
     async with mcp_server.server.session_manager.run():  # the /mcp endpoint

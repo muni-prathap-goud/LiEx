@@ -45,6 +45,10 @@ class Settings:
     port: int
     database_url: str
     test_database_url: str
+    stt_engine: str
+    parakeet_model: str
+    stt_beam: int
+    stt_boost: float
     whisper_model: str
     whisper_device: str
     whisper_compute_type: str
@@ -83,6 +87,10 @@ def load_settings() -> Settings:
         test_database_url=_get_str(
             "TEST_DATABASE_URL", "postgresql://listen@127.0.0.1:5432/listen_test"
         ),
+        stt_engine=_get_str("STT_ENGINE", "parakeet").strip().lower(),
+        parakeet_model=_get_str("PARAKEET_MODEL", "mlx-community/parakeet-tdt-0.6b-v2"),
+        stt_beam=_get_int("STT_BEAM", 4),
+        stt_boost=_get_float("STT_BOOST", 3.0),
         whisper_model=_get_str("WHISPER_MODEL", "small.en"),
         whisper_device=_get_str("WHISPER_DEVICE", "cpu"),
         whisper_compute_type=_get_str("WHISPER_COMPUTE_TYPE", "int8"),
@@ -115,6 +123,8 @@ def load_settings() -> Settings:
         keep_audio=_get_bool("KEEP_AUDIO", False),
         debug_log_text=_get_bool("DEBUG_LOG_TEXT", False),
     )
+    if settings.stt_engine not in ("parakeet", "whisper"):
+        raise ValueError("STT_ENGINE must be parakeet or whisper.")
     if settings.host == "0.0.0.0":
         raise ValueError("HOST must not be 0.0.0.0. Use 127.0.0.1.")
     if settings.database_url == settings.test_database_url:

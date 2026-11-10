@@ -502,12 +502,13 @@ def explain_more_stream(body: LineIdIn, conn: Conn, url: DbUrl) -> StreamingResp
 # ---------- /health ----------
 
 
-def _check_whisper() -> str:
+def _check_stt() -> str:
+    """Is the speech-to-text model loaded? Loads it if not."""
     try:
         stt.get_model()
-        return "ok"
-    except Exception:  # noqa: BLE001 - any load error means "not ready"
-        return f"Whisper model {settings.whisper_model} could not load."
+    except Exception as error:  # noqa: BLE001 - any load problem goes to /health
+        return f"{stt.engine_name()} could not load: {error}"
+    return "ok"
 
 
 def _check_ollama() -> str:
@@ -529,16 +530,20 @@ def _check_database(url: str) -> str:
 
 @router.get("/health")
 def health(response: Response, url: DbUrl) -> dict[str, str]:
-    """Check that Whisper, Ollama and Postgres are ready."""
+    """Check that speech-to-text, Ollama and Postgres are ready."""
     checks = {
-        "whisper": _check_whisper(),
+        "stt": _check_stt(),
         "ollama": _check_ollama(),
         "database": _check_database(url),
     }
     all_ok = all(value == "ok" for value in checks.values())
     if not all_ok:
         response.status_code = 503
-    return {"status": "ok" if all_ok else "error", **checks}
+    return {
+        "status": "ok" if all_ok else "error",
+        **checks,
+        "stt_engine": stt.engine_name(),  # which speech model; not a check
+    }
 
 
 # ---------- WS /listen/{session_id} ----------
