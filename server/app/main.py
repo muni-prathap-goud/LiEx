@@ -28,6 +28,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except psycopg.OperationalError as error:
         raise RuntimeError(api.DB_DOWN_MESSAGE) from error
     stt.get_model()  # load the speech-to-text model once, now, not on the first request
+    speakers.delete_old_audio()  # kept recordings past AUDIO_KEEP_DAYS
     if settings.speaker_detect:  # the speaker model, also once
         if settings.speaker_engine == "nemotron":
             speakers.get_diarizer()

@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -215,6 +216,24 @@ def delete_audio(session_id: int) -> None:
     audio_path(session_id).unlink(missing_ok=True)
 
 
+def delete_old_audio() -> int:
+    """Delete kept recordings older than AUDIO_KEEP_DAYS. Returns how many.
+
+    With AUDIO_KEEP_DAYS > 0 the audio stays after Stop, so the speaker engine
+    can be tested again on real meetings (tools/replay_speakers.py). KEEP_AUDIO=true
+    keeps everything forever (testing only).
+    """
+    if settings.keep_audio or settings.audio_keep_days <= 0:
+        return 0
+    cutoff = time.time() - settings.audio_keep_days * 86400
+    removed = 0
+    for path in settings.audio_dir.glob("session-*.pcm"):
+        if path.stat().st_mtime < cutoff:
+            path.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
 def cut(audio: np.ndarray, start_sec: float, end_sec: float) -> np.ndarray:
     return audio[int(start_sec * SAMPLE_RATE) : int(end_sec * SAMPLE_RATE)]
 
@@ -254,8 +273,9 @@ def fix_speakers(conn: psycopg.Connection, session_id: int) -> None:
             len(changes),
             len(rows),
         )
-    if not settings.keep_audio:
+    if not settings.keep_audio and settings.audio_keep_days <= 0:
         delete_audio(session_id)
+    delete_old_audio()
     forget(session_id)
 
 

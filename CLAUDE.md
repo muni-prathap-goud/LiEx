@@ -80,6 +80,8 @@ listen-and-explain/
 │  │  ├─ export.py        one session → plain text (for Share)
 │  │  ├─ speakers.py      who is speaking: voice prints, labels, meeting audio file
 │  │  └─ mcp_server.py    MCP server
+│  ├─ tools/
+│  │  └─ replay_speakers.py  re-run the speaker engine on kept recordings, compare
 │  ├─ tests/
 │  │  ├─ audio/           short test recordings
 │  │  └─ test_*.py
@@ -261,7 +263,7 @@ The full prompt text is in `prompts.py`. Main ideas:
   - Measured (2026-11-09): 12/12 turns right on a 3-voice test, clean and with room noise; ~90 ms per 0.5 s of audio together with Parakeet; ~0.5 GB extra memory (PyTorch included).
 - **Fallback engine: `embeddings`** = `sherpa-onnx` voice prints (no PyTorch). Voice model: `nemo_en_titanet_small.onnx` (38 MB) in `server/models/`, path in `SPEAKER_MODEL`. The notes below describe this engine. `SPEAKER_DETECT=false` turns speakers off.
 - **Live:** each new line gets a voice print (~50 ms). It is compared with the voices of this session. Score ≥ `SPEAKER_THRESHOLD` (0.4) → the same "Speaker N". Else a new speaker. A line under 1 s ("Okay.") never makes a new speaker; it goes to the closest voice. No voice print (too short) → same as the line before.
-- **Meeting audio** is saved while listening to `AUDIO_DIR/session-{id}.pcm` (raw 16-bit PCM, byte place = session time; folder 700, file 600). It is deleted right after the check after Stop. `KEEP_AUDIO=true` keeps it (testing only).
+- **Meeting audio** is saved while listening to `AUDIO_DIR/session-{id}.pcm` (raw 16-bit PCM, byte place = session time; folder 700, file 600). With `AUDIO_KEEP_DAYS=0` it is deleted right after the check after Stop. With `AUDIO_KEEP_DAYS=30` (test period from 2026-11-09) it stays 30 days, then the server deletes it (at startup and after each Stop). `KEEP_AUDIO=true` keeps everything forever (testing only). `tools/replay_speakers.py` re-runs the engine on the kept recordings and compares with the saved labels and with hand-typed names. Audio is 115 MB per hour; the backup does not include it.
 - **How many people:** picked on the phone before Listen (`?speakers=N`). Live and after Stop, never more speakers than N: a new voice goes to the closest known one.
 - **Quick names:** see the `speaker` frame in the WebSocket format. The name shows ~0.5–1 s after the words (the line takes 1–3 s).
 - **After Stop** (first step of the background job, before words and summary): two passes over all lines with the saved audio. Pass 1 = the same steps as live, to learn each voice. Pass 2 = every line goes to the closest final voice (fixes early lines). Not `FastClustering`: on a real meeting it split one person into many groups. Then a speaker with less than 4 s of speech (`SMALL_SPEAKER_SEC`) joins the closest voice: it is almost always one person who sounded different for a moment. Names: a typed name wins if most lines of that voice have it; else "Speaker N" by who spoke first. Lines with a typed name are never changed.

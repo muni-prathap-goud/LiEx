@@ -77,6 +77,7 @@ class Settings:
     speaker_threshold: float
     audio_dir: Path
     keep_audio: bool
+    audio_keep_days: int
     debug_log_text: bool
 
 
@@ -127,6 +128,7 @@ def load_settings() -> Settings:
         speaker_threshold=_get_float("SPEAKER_THRESHOLD", 0.4),
         audio_dir=_get_path("AUDIO_DIR", ROOT_DIR / "data" / "audio"),
         keep_audio=_get_bool("KEEP_AUDIO", False),
+        audio_keep_days=_get_int("AUDIO_KEEP_DAYS", 0),
         debug_log_text=_get_bool("DEBUG_LOG_TEXT", False),
     )
     if settings.speaker_engine not in ("nemotron", "embeddings"):

@@ -308,3 +308,23 @@ def test_live_label_is_kept_when_the_after_stop_pass_changes_it(conn):
         "Speaker 1",
         "Speaker 2",
     ]
+
+
+def test_audio_is_kept_for_some_days_then_deleted(conn, test_audio_dir):
+    session_id = add_two_voice_session(conn, [None] * 5)
+    object.__setattr__(settings, "audio_keep_days", 30)
+    try:
+        speakers.fix_speakers(conn, session_id)
+        assert speakers.load_audio(session_id) is not None  # kept
+        # An old recording (40 days) goes; a fresh one stays.
+        old = speakers.audio_path(session_id)
+        import os
+        import time
+
+        os.utime(old, (time.time() - 40 * 86400, time.time() - 40 * 86400))
+        fresh = test_audio_dir / "session-123.pcm"
+        fresh.write_bytes(b"\x00\x00" * 100)
+        assert speakers.delete_old_audio() == 1
+        assert not old.exists() and fresh.exists()
+    finally:
+        object.__setattr__(settings, "audio_keep_days", 0)

@@ -15,12 +15,14 @@ def test_audio_dir(tmp_path):
 
     Settings are frozen (no changes by mistake), so we go around that here.
     """
-    real = settings.audio_dir, settings.keep_audio
+    real = settings.audio_dir, settings.keep_audio, settings.audio_keep_days
     object.__setattr__(settings, "audio_dir", tmp_path / "audio")
     object.__setattr__(settings, "keep_audio", False)  # tests never depend on .env
+    object.__setattr__(settings, "audio_keep_days", 0)
     yield settings.audio_dir
     object.__setattr__(settings, "audio_dir", real[0])
     object.__setattr__(settings, "keep_audio", real[1])
+    object.__setattr__(settings, "audio_keep_days", real[2])
     speakers._trackers.clear()
     speakers._diarizers.clear()
 
