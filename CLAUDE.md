@@ -230,7 +230,8 @@ The full prompt text is in `prompts.py`. Main ideas:
 - **Long meeting:** step 1 summarizes each chunk by topic. Step 2 combines them and joins the same topic from different parts.
 - **Format** (both final prompts): one bold block per topic (`**Topic name**` + points), then `**Decisions**`, `**To do**` (`task (person, when)`), and `**Starred lines**` (only if there are any). No title. No other sections.
 - **The LLM decides** how many topics and points, from the content, not from the meeting length. A small topic gets one point. Do not split one subject into many topics.
-- **Rules:** keep results (what worked, what did not, numbers, dates). If something changed later, give the final result. A decision is anything they agreed on (a new date, a plan, "not now, later"). Only write what was said. Never invent names, decisions or tasks; write "None." instead.
+- **Rules:** cover the whole meeting, also the end. Keep results (what worked, what did not, what is down, numbers, dates, times). If something changed later, give the final result. A decision is anything they agreed on (a new date, a plan, "not now, later"). A task is anything someone will do, must do, or sent someone to do ("I'll look into it", "I'll send someone to fix it", "check it again tomorrow"). All tasks in one To do block at the end. Points in its own short words (at most 15), never copied lines. A name only mentioned is not a topic. Only write what was said; write "None." if there really is nothing.
+- First real meeting (2026-11-09, network ops stand-up): "never invent tasks" made the 8B model write "To do: None." for a meeting with 6 tasks, and it dropped the last third. Fixed with the task definition and "cover the whole meeting".
 - Speaker names tagged by hand go in as `John: text`.
 - Summaries use **temperature 0** (Explain keeps 0.3). Same lines → same summary. In tests it split topics less and kept the right result.
 
@@ -240,7 +241,9 @@ The full prompt text is in `prompts.py`. Main ideas:
 
 - Ollama runs in **JSON mode** (`"format": "json"`) at temperature 0. Shape: `{"words": [{"phrase": "...", "meaning": "...", "example": "..."}]}`. If the JSON is bad, ask once more; then fail with a clear message.
 - Only real idioms, slang, phrasal verbs and less common words. Not parts of sentences, not easy words, not names, not filler. Skip text that does not make sense (Whisper mistakes).
-- Checks in code: a phrase must really appear in the meeting (each word's first 4 letters, so "touched base" matches "touch base"), at most 5 words, no repeats, max `WORDS_MAX` (15).
+- Checks in code: a phrase must really appear in the meeting, its words in a row in one line (small changes are fine: "touched base" = "touch base", but "ballpark" ≠ "ball"); not a name (a capital in the middle of a sentence, or a short form like "ABC"); at most 5 words; no repeats; max `WORDS_MAX` (15).
+- Then one more yes/no call: "is this a real English idiom or word, not a name or a job-only term?" (a small model is better at yes/no than at "skip names" while it writes).
+- The prompt has no example words: the model copied "ballpark" from it (found 2026-11-09).
 - Long meetings use the same ~1500-word chunks as the summary.
 - Speaker names are not sent (names are not words to learn).
 - On Stop, words are made **first** and the summary **last**. A saved summary means both are done. Making words again replaces the old words of that session.

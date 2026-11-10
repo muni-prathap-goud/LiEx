@@ -335,11 +335,26 @@ def test_parse_words_bad_shape():
         llm.parse_words('{"answer": "none"}')
 
 
-def words_client(answers: list[str], sent: list[dict]) -> httpx.Client:
-    """A fake Ollama that gives these answers, one per call."""
+CHECK_MARK = "A learner of English saved these"  # the yes/no check prompt
+
+
+def words_client(
+    answers: list[str], sent: list[dict], drop: tuple[str, ...] = ()
+) -> httpx.Client:
+    """A fake Ollama that gives these answers, one per call.
+
+    The yes/no check is answered on its own: "no" for the phrases in drop.
+    It is not counted in sent.
+    """
 
     def handler(request: httpx.Request) -> httpx.Response:
-        sent.append(json.loads(request.content))
+        body = json.loads(request.content)
+        if CHECK_MARK in body["prompt"]:
+            answers_ = [{"phrase": p, "keep": False} for p in drop]
+            return httpx.Response(
+                200, json={"response": json.dumps({"answers": answers_})}
+            )
+        sent.append(body)
         return httpx.Response(200, json={"response": answers[len(sent) - 1]})
 
     return fake_client(handler)
@@ -435,3 +450,65 @@ def test_drop_extra_none_only_where_there_are_real_points():
 
 def test_drop_extra_none_keeps_plain_none_text():
     assert llm.drop_extra_none("**To do**\nNone.") == "**To do**\nNone."
+
+
+# ---------- word checks ----------
+
+
+@pytest.mark.parametrize(
+    ("phrase", "said"),
+    [
+        ("touch base", True),  # "touched base": a small change is fine
+        ("circle back", True),  # "circling back"
+        ("ballpark", False),  # only "ball" was said: another word
+        ("base touch", False),  # the words must come in a row
+        ("the ball rolling", True),
+        ("rolling stone", False),
+    ],
+)
+def test_was_said_needs_the_words_in_a_row(phrase, said):
+    lines = [
+        "We touched base on Monday.",
+        "Let's get the ball rolling.",
+        "Circling back now.",
+    ]
+    tokens = [[llm._clean(w) for w in line.split()] for line in lines]
+    assert llm._was_said(phrase, tokens) is said
+
+
+@pytest.mark.parametrize(
+    ("phrase", "name"),
+    [
+        ("ABC update", True),  # a short form in capitals
+        ("PRs", True),
+        ("Zentek park", True),  # a capital in the middle of a sentence
+        ("kick off", False),
+        ("failover", False),
+        ("Okay", False),  # a capital only at the start of a sentence
+    ],
+)
+def test_looks_like_a_name(phrase, name):
+    lines = [
+        "There is an ABC update at 2 a.m.",
+        "We got a couple of PRs going on.",
+        "Two games at Zentek park in Ohio.",
+        "Okay, let's kick off. There was a failover.",
+    ]
+    assert llm._looks_like_a_name(phrase, lines) is name
+
+
+def test_extract_words_drops_what_the_check_says_no_to():
+    answer = json.dumps(
+        {
+            "words": [
+                {"phrase": "kick off", "meaning": "Start.", "example": "a"},
+                {"phrase": "dibbled", "meaning": "Made up.", "example": "b"},
+            ]
+        }
+    )
+    sent: list[dict] = []
+    words = llm.extract_words(
+        ["Let's kick off.", "I sent dibbled out there."],
+        client=words_client([answer], sent, drop=("dibbled",)),
+    )
+    assert [w["phrase"] for w in words] == ["kick off"]

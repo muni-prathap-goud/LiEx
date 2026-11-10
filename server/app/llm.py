@@ -14,6 +14,7 @@ from app.prompts import (
     build_combine_prompt,
     build_explain_prompt,
     build_summary_prompt,
+    build_words_check_prompt,
     build_words_prompt,
 )
 
@@ -210,19 +211,36 @@ def drop_extra_none(summary: str) -> str:
 # ---------- Words ----------
 
 
-def _stem(word: str) -> str:
-    """The first 4 letters, so "circling" and "circle" match."""
-    return "".join(c for c in word.lower() if c.isalnum())[:4]
+def _clean(word: str) -> str:
+    return "".join(c for c in word.lower() if c.isalnum())
 
 
-def _was_said(phrase: str, text_stems: set[str]) -> bool:
-    """True if every real word of the phrase (3+ letters) is in the meeting text.
+def _same_word(a: str, b: str) -> bool:
+    """True for small changes only: "touched" = "touch", "circling" = "circle".
 
-    This drops words the model made up, but allows small changes like
-    "touched base" for "touch base".
+    Not "ballpark" = "ball": the first 4 letters match, but it is another word.
     """
-    words = [w for w in phrase.split() if len(_stem(w)) >= 3]
-    return bool(words) and all(_stem(w) in text_stems for w in words)
+    if a == b:
+        return True
+    if len(a) < 4 or len(b) < 4:
+        return False  # short words must be the same
+    return a[:4] == b[:4] and abs(len(a) - len(b)) <= 3
+
+
+def _was_said(phrase: str, lines: list[list[str]]) -> bool:
+    """True if the words of the phrase come in a row in one line of the meeting.
+
+    This drops words the model made up (or copied from the prompt), but allows
+    small changes like "touched base" for "touch base".
+    """
+    words = [w for w in map(_clean, phrase.split()) if w]
+    if not words:
+        return False
+    for line in lines:
+        for start in range(len(line) - len(words) + 1):
+            if all(_same_word(w, line[start + i]) for i, w in enumerate(words)):
+                return True
+    return False
 
 
 # Longer "phrases" are parts of sentences, not idioms.
@@ -263,24 +281,74 @@ def _words_for_chunk(chunk: str, client: httpx.Client) -> list[dict]:
     raise LLMError("Ollama gave a word list that is not valid JSON, two times.")
 
 
+def _looks_like_a_name(phrase: str, lines: list[str]) -> bool:
+    """True if a word of the phrase is a name or a short form in the meeting text.
+
+    "ABC", "PRs", "XYZ": more than one capital letter. "Zentek", "Acme": a capital
+    letter in the middle of a sentence. (At the start of a sentence a capital is normal.)
+    """
+    words = {_clean(w) for w in phrase.split()}
+    for line in lines:
+        tokens = line.split()
+        for i, token in enumerate(tokens):
+            letters = "".join(c for c in token if c.isalpha())
+            if not letters or _clean(token) not in words:
+                continue
+            starts_sentence = i == 0 or tokens[i - 1][-1:] in ".?!"
+            if sum(c.isupper() for c in letters) > 1:
+                return True
+            if letters[0].isupper() and not starts_sentence and letters.lower() != "i":
+                return True
+    return False
+
+
+def _check_words(words: list[dict], client: httpx.Client) -> list[dict]:
+    """Ask the model yes/no for each phrase. Keep only the yes ones.
+
+    A yes/no answer is easier for a small model than following "skip names"
+    while it writes. If the answer is not clear, the words are kept.
+    """
+    if not words:
+        return words
+    prompt = build_words_check_prompt([w["phrase"] for w in words])
+    answer = generate(prompt, client, SUMMARY_TEMPERATURE, json_mode=True)
+    try:
+        data = json.loads(answer)
+        items = data.get("answers") if isinstance(data, dict) else None
+        drop = {
+            str(item.get("phrase", "")).strip().lower()
+            for item in items or []
+            if isinstance(item, dict) and item.get("keep") is False
+        }
+    except (ValueError, AttributeError):
+        return words
+    return [w for w in words if w["phrase"].lower() not in drop]
+
+
 def extract_words(lines: list[str], client: httpx.Client | None = None) -> list[dict]:
     """Find words and phrases to learn. At most WORDS_MAX, no repeats.
 
-    Long meetings are done in chunks, like the summary.
+    Long meetings are done in chunks, like the summary. Then checks in code
+    (really said, not a name) and one yes/no check by the model.
     """
     client = client or _make_client()
-    text_stems = {_stem(w) for line in lines for w in line.split()}
+    said = [[w for w in map(_clean, line.split()) if w] for line in lines]
     found: list[dict] = []
     seen: set[str] = set()
     for chunk in split_into_chunks(lines, settings.summary_chunk_words):
         for word in _words_for_chunk(chunk, client):
             key = word["phrase"].lower()
             too_long = len(word["phrase"].split()) > MAX_PHRASE_WORDS
-            if key in seen or too_long or not _was_said(word["phrase"], text_stems):
+            if (
+                key in seen
+                or too_long
+                or not _was_said(word["phrase"], said)
+                or _looks_like_a_name(word["phrase"], lines)
+            ):
                 continue
             seen.add(key)
             found.append(word)
-    return found[: settings.words_max]
+    return _check_words(found, client)[: settings.words_max]
 
 
 def warm_up(client: httpx.Client | None = None) -> None:
