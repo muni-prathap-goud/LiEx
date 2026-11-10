@@ -512,3 +512,16 @@ def test_extract_words_drops_what_the_check_says_no_to():
         client=words_client([answer], sent, drop=("dibbled",)),
     )
     assert [w["phrase"] for w in words] == ["kick off"]
+
+
+def test_parse_words_empty_object_means_nothing_found():
+    assert llm.parse_words("{}") == []
+
+
+def test_thinking_is_off_for_models_that_can_think(monkeypatch):
+    monkeypatch.setattr(
+        llm, "settings", replace(settings, ollama_model="gemma4:12b-it-qat")
+    )
+    assert llm._body("hi", 0)["think"] is False
+    monkeypatch.setattr(llm, "settings", replace(settings, ollama_model="llama3.1:8b"))
+    assert "think" not in llm._body("hi", 0)

@@ -49,7 +49,7 @@ Mac Mini
 | Mac hardware | Mac Mini, Apple M4, 16 GB RAM | |
 | Server | Python 3.11+, FastAPI, uvicorn | |
 | Speech to text | **Parakeet TDT 0.6B v2** via `parakeet-mlx` (Apple MLX, on the graphics chip). Fallback: faster-whisper `small.en` on the CPU (`STT_ENGINE=whisper`). | Word-level timestamps from both. Parakeet: beam search (`STT_BEAM`, 4) with the names in `WHISPER_WORDS` boosted (`STT_BOOST`, 3.0). `WHISPER_OFFLINE=true`: only the model files already on the Mac are used (Parakeet lives in the Hugging Face cache), so the server never goes to the internet. |
-| Language model | Ollama with `llama3.1:8b` (default) | Model name comes from `.env`, not hard-coded. |
+| Language model | Ollama with **`gemma4:12b-it-qat`** (default, 7.4 GB). `llama3.1:8b` (5 GB) is the lighter fallback. | Model name comes from `.env`, not hard-coded. Thinking mode is turned off (`think: false`) for Qwen3/Gemma 4 models. |
 | Database | PostgreSQL 17 (Homebrew), driver `psycopg` 3 | Runs on the Mac, listens on `127.0.0.1` only. Databases: `listen` (real) and `listen_test` (tests). |
 | MCP | Official MCP Python SDK (`mcp`), streamable HTTP transport | |
 | iPhone app | SwiftUI, AVAudioEngine → raw 16 kHz PCM, URLSessionWebSocketTask | iOS 17+ |
@@ -357,7 +357,7 @@ Finish each phase, test it, and wait for me before starting the next.
 brew install ollama ffmpeg python@3.11 postgresql@17
 brew services start ollama
 brew services start postgresql@17
-ollama pull llama3.1:8b
+ollama pull gemma4:12b-it-qat
 
 # Postgres: make the user and the two databases (real + tests)
 export PATH="/opt/homebrew/opt/postgresql@17/bin:$PATH"   # also add this line to ~/.zshrc
@@ -401,6 +401,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 16 | Who is speaking | sherpa-onnx + titanet voice model, threshold 0.4. Live label per line, then a two-pass check of all lines after Stop. Audio kept only until that check. Typed names always win. (Was: v2, speechbrain or pyannote.) | Light (no PyTorch, 38 MB model), offline, free license. titanet told people apart much better than wespeaker on far, quiet sound. pyannote needs PyTorch and a HuggingFace account. Live blocks by speaker read like a real conversation. Decided 2026-11-05. |
 | 17 | Live words while people talk | The Live screen shows the phone's own text (Apple SpeechAnalyzer, on the phone, iOS 26+): one style, never cleared or replaced. Each piece has exact times, so it gets the speaker (and star, name) of the Mac lines at the same time. A bubble starts on a new speaker or a 10 s pause. Explain on live text sends the text. History, summary, words and search use the Mac's Whisper lines. No iOS 26: the Live screen shows the Mac lines. | I wanted to see the words as they are said, like dictation, in one smooth text. A first try (gray preview replaced by Mac lines) felt like two things and missed short replies. The phone text is local and never saved. Decided 2026-11-08. |
 | 18 | Speech-to-text engine | Parakeet TDT 0.6B v2 on MLX (graphics chip), beam search with the word list boosted at 3.0. Whisper `small.en` stays as a fallback behind `STT_ENGINE`. | Measured on this Mac (2026-11-09): 0.25 s per chunk vs 1.5 s for Whisper on the CPU; live delay 1.8 s avg / 3.0 s max vs 2.7 / 4.8. On a test with computer voices Whisper was a little more accurate (5.7% vs 7.7% wrong words); published tests on real meetings favor Parakeet, and real recordings decide. Boost 5+ breaks the text. Research report: `reports/Local speech and LLM model choices.md`. |
+| 19 | Language model | Gemma 4 12B (QAT, 4-bit) via Ollama. Fallback `llama3.1:8b`. | Measured on this Mac on 3 saved sessions (2026-11-09): Gemma 4 12B gave the most faithful summaries (all topics, right decisions and to-dos, fewest invented details). Cost: 7.4 GB (llama 5.0), 13 tok/s, first Explain words after 1.0 s (llama 0.6 s). Qwen3.5 9B q4 fits in 4.7 GB but dropped the Decisions/To do blocks on one session every time. Qwen3.5 4B and Gemma 4 E4B missed idioms or broke the format; Qwen3 8B invented details; gpt-oss-20b needs 14 GB. Full table in `reports/`. Close Xcode (3 GB) during meetings. |
 
 ## Non-negotiables (please re-read before every change)
 

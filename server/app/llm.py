@@ -20,6 +20,26 @@ from app.prompts import (
 
 # Low temperature = calmer, more steady answers.
 TEMPERATURE = 0.3
+
+# Model families that can "think" (write hidden reasoning first). We turn that
+# off: it adds many seconds before the answer and the jobs here do not need it.
+THINKING_FAMILIES = ("qwen3", "gemma4")
+
+
+def _body(prompt: str, temperature: float) -> dict:
+    """The common part of every Ollama request."""
+    body = {
+        "model": settings.ollama_model,
+        "prompt": prompt,
+        "stream": False,
+        "keep_alive": settings.ollama_keep_alive,
+        "options": {"temperature": temperature},
+    }
+    if settings.ollama_model.lower().startswith(THINKING_FAMILIES):
+        body["think"] = False
+    return body
+
+
 # Summaries use 0: the same lines always give the same summary.
 # In tests (2026-11-05), 0 also split topics less and kept the right result.
 SUMMARY_TEMPERATURE = 0.0
@@ -55,13 +75,7 @@ def generate(
     json_mode: Ollama must answer with valid JSON.
     """
     client = client or _make_client()
-    body = {
-        "model": settings.ollama_model,
-        "prompt": prompt,
-        "stream": False,
-        "keep_alive": settings.ollama_keep_alive,
-        "options": {"temperature": temperature},
-    }
+    body = _body(prompt, temperature)
     if json_mode:
         body["format"] = "json"
     try:
@@ -97,13 +111,7 @@ def generate_stream(prompt: str, client: httpx.Client | None = None) -> Iterator
     so the user can start reading early.
     """
     client = client or _make_client()
-    body = {
-        "model": settings.ollama_model,
-        "prompt": prompt,
-        "stream": True,
-        "keep_alive": settings.ollama_keep_alive,
-        "options": {"temperature": TEMPERATURE},
-    }
+    body = _body(prompt, TEMPERATURE) | {"stream": True}
     got_text = False
     try:
         with client.stream("POST", "/api/generate", json=body) as response:
@@ -250,11 +258,14 @@ MAX_PHRASE_WORDS = 5
 def parse_words(answer: str) -> list[dict]:
     """Read the JSON answer. Raise ValueError if the shape is wrong.
 
-    Accepts {"words": [...]} or a plain list. Items without a phrase or a
-    meaning are skipped.
+    Accepts {"words": [...]} or a plain list. {} means "nothing found".
+    Items without a phrase or a meaning are skipped.
     """
     data = json.loads(answer)
-    items = data.get("words") if isinstance(data, dict) else data
+    if isinstance(data, dict):
+        items = [] if data == {} else data.get("words")
+    else:
+        items = data
     if not isinstance(items, list):
         raise ValueError("No list of words in the answer.")  # noqa: TRY004 - same as bad JSON
     words = []
