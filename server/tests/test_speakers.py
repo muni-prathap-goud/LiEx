@@ -183,3 +183,43 @@ def test_keep_audio_setting_keeps_the_file(conn):
         object.__setattr__(settings, "keep_audio", False)
     assert speakers.load_audio(session_id) is not None
     assert speaker_list(conn, session_id)[0] == "Speaker 1"
+
+
+def test_tracker_never_makes_more_than_max_speakers():
+    t = speakers.SpeakerTracker(threshold=0.5, max_speakers=2)
+    t.label(vec(1, 0, 0), 3.0)
+    t.label(vec(0, 1, 0), 3.0)
+    # A third voice, but only 2 people: it goes to the closest one.
+    assert t.label(vec(0.2, 0.9, 0.4), 3.0) == "Speaker 2"
+    assert t.voice_count == 2
+
+
+def test_tracker_match_knows_voices_but_adds_nobody():
+    t = speakers.SpeakerTracker(threshold=0.5)
+    assert t.match(vec(1, 0)) is None  # nobody known yet
+    t.label(vec(1, 0), 3.0)
+    assert t.match(vec(0.95, 0.1)) == "Speaker 1"
+    assert t.match(vec(0, 1)) is None
+    assert t.voice_count == 1
+
+
+def test_small_speakers_join_the_closest_voice():
+    rows = [
+        {"start_sec": 0.0, "end_sec": 5.0},
+        {"start_sec": 5.0, "end_sec": 10.0},
+        {
+            "start_sec": 10.0,
+            "end_sec": 11.5,
+        },  # 1.5 s only: a voice that sounded different
+        {"start_sec": 12.0, "end_sec": 17.0},
+    ]
+    vectors = [vec(1, 0, 0), vec(0, 1, 0), vec(0.6, 0.3, 0.7), vec(1, 0.1, 0)]
+    groups = [0, 1, 2, 0]
+    assert speakers._merge_small_groups(rows, vectors, groups) == [0, 1, 0, 0]
+
+
+def test_fix_speakers_uses_the_saved_speakers_count(conn):
+    session_id = add_two_voice_session(conn, [None] * 5)
+    db.set_max_speakers(conn, session_id, 1)
+    speakers.fix_speakers(conn, session_id)
+    assert set(speaker_list(conn, session_id)) == {"Speaker 1"}

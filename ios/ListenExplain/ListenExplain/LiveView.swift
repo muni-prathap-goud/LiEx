@@ -4,11 +4,12 @@ struct LiveView: View {
     @Environment(LiveModel.self) private var model
     @AppStorage(SettingsKey.serverURL) private var serverURL = DefaultSettings.serverURL
     @AppStorage(SettingsKey.keepScreenOn) private var keepScreenOn = DefaultSettings.keepScreenOn
+    @AppStorage(SettingsKey.speakersCount) private var speakersCount = DefaultSettings.speakersCount
 
-    @State private var explaining: LiveLine?
-    @State private var naming: Turn?
-    @State private var picking: Turn?  // a turn with many sentences: pick one
-    @State private var explainNext: LiveLine?
+    @State private var explaining: ExplainItem?
+    @State private var naming: Bubble?
+    @State private var picking: Bubble?  // a bubble with many parts: pick one
+    @State private var explainNext: ExplainItem?
     @State private var newName = ""
     @State private var renaming: String?  // the speaker name to change everywhere
 
@@ -34,19 +35,22 @@ struct LiveView: View {
                 }
 
                 LinesList(
-                    lines: model.lines,
-                    preview: model.previewText,
+                    bubbles: model.bubbles,
                     isListening: model.phase == .listening,
                     names: nameChoices,
-                    onTap: { turn in
-                        // One sentence: explain it. More: pick a sentence first.
-                        if turn.lines.count == 1 { explaining = turn.lines[0] } else { picking = turn }
+                    onTap: { bubble in
+                        // One part: explain it. More: pick a part first.
+                        if bubble.parts.count == 1 {
+                            explaining = ExplainItem(bubble.parts[0])
+                        } else {
+                            picking = bubble
+                        }
                     },
-                    onStar: { turn in Task { await model.toggleStar(turn: turn) } },
-                    onName: { name, turn in Task { await model.setSpeaker(name, for: turn) } },
-                    onNewName: { turn in
+                    onStar: { bubble in Task { await model.toggleStar(bubble: bubble) } },
+                    onName: { name, bubble in Task { await model.setSpeaker(name, for: bubble) } },
+                    onNewName: { bubble in
                         newName = ""
-                        naming = turn
+                        naming = bubble
                     },
                     onRename: { speaker in
                         newName = ""
@@ -67,28 +71,23 @@ struct LiveView: View {
             }
             .navigationTitle("Live")
         }
-        .sheet(item: $explaining) { line in
-            ExplainSheet(line: line)
+        .sheet(item: $explaining) { item in
+            ExplainSheet(item: item)
         }
         .sheet(item: $picking, onDismiss: {
             // Open Explain only after the pick sheet is gone (one sheet at a time).
-            if let line = explainNext {
+            if let item = explainNext {
                 explainNext = nil
-                explaining = line
+                explaining = item
             }
-        }) { turn in
-            let ids = Set(turn.lines.map(\.id))
-            TurnSheet(
-                lines: model.lines.filter { ids.contains($0.id) },
-                onExplain: { explainNext = $0 },
-                onStar: { line in Task { await model.toggleStar(line.id) } }
-            )
+        }) { bubble in
+            PartsSheet(parts: bubble.parts, onExplain: { explainNext = ExplainItem($0) })
         }
         .alert("Who said this?", isPresented: namingShown) {
             TextField("Name", text: $newName)
             Button("Save") {
-                if let turn = naming {
-                    Task { await model.setSpeaker(newName, for: turn) }
+                if let bubble = naming {
+                    Task { await model.setSpeaker(newName, for: bubble) }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -127,14 +126,36 @@ struct LiveView: View {
     private var bottomButton: some View {
         switch model.phase {
         case .idle:
-            Button {
-                Task { await model.start(serverURL: serverURL) }
-            } label: {
-                Label("Listen", systemImage: "mic.fill")
-                    .frame(maxWidth: .infinity)
+            HStack(spacing: 10) {
+                // How many people talk. The app never finds more speakers than this.
+                Menu {
+                    Picker("People talking", selection: $speakersCount) {
+                        Text("Not sure").tag(0)
+                        ForEach(1...8, id: \.self) { n in
+                            Text(n == 1 ? "1 person" : "\(n) people").tag(n)
+                        }
+                    }
+                } label: {
+                    Label(
+                        speakersCount == 0 ? "People?" : "\(speakersCount)",
+                        systemImage: "person.2"
+                    )
+                    .frame(minHeight: 34)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityLabel("How many people talk")
+
+                Button {
+                    let count = speakersCount == 0 ? nil : speakersCount
+                    Task { await model.start(serverURL: serverURL, speakers: count) }
+                } label: {
+                    Label("Listen", systemImage: "mic.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
         case .starting:
             ProgressView("Starting…")
                 .frame(maxWidth: .infinity, minHeight: 50)
@@ -254,111 +275,67 @@ private struct RecordingBar: View {
 }
 
 private struct LinesList: View {
-    let lines: [LiveLine]
-    let preview: String
+    let bubbles: [Bubble]
     let isListening: Bool
     let names: [String]
-    let onTap: (Turn) -> Void
-    let onStar: (Turn) -> Void
-    let onName: (String?, Turn) -> Void
-    let onNewName: (Turn) -> Void
+    let onTap: (Bubble) -> Void
+    let onStar: (Bubble) -> Void
+    let onName: (String?, Bubble) -> Void
+    let onNewName: (Bubble) -> Void
     let onRename: (String) -> Void
 
     var body: some View {
-        if lines.isEmpty && preview.isEmpty {
+        if bubbles.isEmpty {
             ContentUnavailableView(
                 isListening ? "Listening…" : "No lines yet",
                 systemImage: isListening ? "waveform" : "mic",
                 description: Text(
-                    isListening
-                        ? "Lines show here 1 to 3 seconds after someone speaks."
-                        : "Tap Listen and start talking."
+                    isListening ? "The words show here as people talk." : "Tap Listen and start talking."
                 )
             )
         } else {
-            let turns = makeTurns(lines)
             ScrollViewReader { proxy in
-                List {
-                    ForEach(turns) { turn in
-                        TurnBubble(turn: turn, onStar: { onStar(turn) })
-                            .contentShape(Rectangle())
-                            .onTapGesture { onTap(turn) }
-                            .contextMenu { nameMenu(for: turn) }
-                            .listRowSeparator(.hidden)
-                            .id(turn.id)
-                    }
-                    if !preview.isEmpty {
-                        PreviewBubble(text: preview)
-                            .listRowSeparator(.hidden)
-                            .id(PreviewBubble.rowId)
-                    }
+                List(bubbles) { bubble in
+                    TurnBubble(bubble: bubble, onStar: { onStar(bubble) })
+                        .contentShape(Rectangle())
+                        .onTapGesture { onTap(bubble) }
+                        .contextMenu { nameMenu(for: bubble) }
+                        .listRowSeparator(.hidden)
+                        .id(bubble.id)
                 }
                 .listStyle(.plain)
-                .onChange(of: lines.count) { scrollToEnd(proxy, turns) }
-                .onChange(of: preview) { scrollToEnd(proxy, turns) }
+                // Show the newest words: the end of the last bubble.
+                .onChange(of: bubbles.last?.text) {
+                    if let last = bubbles.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
             }
         }
-    }
-
-    /// Show the newest text: the gray preview if there is one, else the last turn.
-    private func scrollToEnd(_ proxy: ScrollViewProxy, _ turns: [Turn]) {
-        if !preview.isEmpty {
-            proxy.scrollTo(PreviewBubble.rowId, anchor: .bottom)
-        } else if let last = turns.last {
-            withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
-        }
-    }
-}
-
-/// The words being said right now (from the phone, before the Mac sends the line).
-/// Gray, because they can still change.
-struct PreviewBubble: View {
-    static let rowId = -1  // real line ids are never negative
-    let text: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label("Speaking…", systemImage: "waveform")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .symbolEffect(.variableColor.iterative)
-            Text(text)
-                .italic()
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(
-                    RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4]))
-                )
-        }
-        .padding(.vertical, 4)
     }
 }
 
 extension LinesList {
-    /// The long-press menu: pick who said this turn.
+    /// The long-press menu: pick who said this bubble.
     @ViewBuilder
-    func nameMenu(for turn: Turn) -> some View {
+    func nameMenu(for bubble: Bubble) -> some View {
         Section("Who said this?") {
             ForEach(names, id: \.self) { name in
                 Button {
-                    onName(name, turn)
+                    onName(name, bubble)
                 } label: {
-                    if turn.speaker == name {
+                    if bubble.speaker == name {
                         Label(name, systemImage: "checkmark")
                     } else {
                         Text(name)
                     }
                 }
             }
-            Button("New name…", systemImage: "person.badge.plus") { onNewName(turn) }
-            if let speaker = turn.speaker {
+            Button("New name…", systemImage: "person.badge.plus") { onNewName(bubble) }
+            if let speaker = bubble.speaker {
                 Button("Rename “\(speaker)” everywhere…", systemImage: "person.2") {
                     onRename(speaker)
                 }
                 Button("Remove name", systemImage: "person.slash", role: .destructive) {
-                    onName(nil, turn)
+                    onName(nil, bubble)
                 }
             }
         }
@@ -445,22 +422,147 @@ func makeTurns(_ lines: [LiveLine]) -> [Turn] {
     return turns
 }
 
-/// One turn: the speaker name and time on top, then all the sentences as one paragraph.
-/// Starred sentences show in bold.
+extension Turn {
+    /// For History: the same bubble look as the Live screen.
+    var bubble: Bubble {
+        Bubble(
+            id: id,
+            speaker: speaker,
+            start: start,
+            end: lines.last?.end ?? start,
+            parts: lines.map { BubblePart(id: $0.id, text: $0.text, bold: $0.starred, lineId: $0.id) },
+            lineIds: lines.map(\.id),
+            starred: anyStarred
+        )
+    }
+}
+
+// MARK: - Bubbles: what the Live screen shows
+
+/// A piece of text to show, with its time on the Mac's session clock.
+/// From the phone's speech engine, or a Mac line (then lineId is set).
+struct ShownPiece {
+    let text: String
+    let start: Double
+    let end: Double
+    var lineId: Int? = nil
+
+    init(text: String, start: Double, end: Double) {
+        self.text = text
+        self.start = start
+        self.end = end
+    }
+
+    init(line: LiveLine) {
+        self.init(text: line.text, start: line.start, end: line.end)
+        lineId = line.id
+    }
+}
+
+struct BubblePart: Identifiable {
+    let id: Int
+    let text: String
+    var bold = false  // a starred line
+    var lineId: Int?  // set if this text is a Mac line (Explain can use its context)
+}
+
+/// One bubble: what one person said in a row.
+struct Bubble: Identifiable {
+    let id: Int
+    var speaker: String?
+    let start: Double
+    var end: Double
+    var parts: [BubblePart]
+    var lineIds: [Int]  // the Mac lines at the same time: for star and name
+    var starred: Bool
+
+    var text: String { parts.map(\.text).joined(separator: " ") }
+}
+
+/// A quick name from the Mac while someone talks: "from 41.0 to 42.5 s, Speaker 2".
+struct SpeakerHint {
+    let start: Double
+    let end: Double
+    let speaker: String
+}
+
+/// Pieces → bubbles. Each piece gets the speaker of the Mac lines at the same time.
+/// No line yet: the quick names (hints) at that time. Nothing: the person before.
+/// A new bubble starts when the speaker changes, or after a long pause.
+func makeBubbles(
+    _ pieces: [ShownPiece], lines: [LiveLine], hints: [SpeakerHint] = []
+) -> [Bubble] {
+    let byId = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    var bubbles: [Bubble] = []
+    var from = 0  // lines before this index end before the current piece
+    var lastSpeaker: String?
+    let slack = 0.3
+
+    for (index, piece) in pieces.enumerated() {
+        // The Mac lines at the same time as this piece, and how much they overlap.
+        var matches: [(line: LiveLine, overlap: Double)] = []
+        if let id = piece.lineId, let line = byId[id] {
+            matches = [(line, 1)]
+        } else {
+            while from < lines.count && lines[from].end < piece.start - slack { from += 1 }
+            var i = from
+            while i < lines.count && lines[i].start < piece.end + slack {
+                let overlap = min(lines[i].end, piece.end) - max(lines[i].start, piece.start)
+                if overlap > -slack { matches.append((lines[i], max(overlap, 0.01))) }
+                i += 1
+            }
+        }
+
+        var talk: [String: Double] = [:]
+        for match in matches {
+            if let name = match.line.speaker { talk[name, default: 0] += match.overlap }
+        }
+        if talk.isEmpty {
+            // The line is not here yet. Use the quick names at the same time.
+            for hint in hints where hint.end > piece.start && hint.start < piece.end {
+                talk[hint.speaker, default: 0] +=
+                    min(hint.end, piece.end) - max(hint.start, piece.start)
+            }
+        }
+        let speaker = talk.max(by: { $0.value < $1.value })?.key ?? lastSpeaker
+        lastSpeaker = speaker
+        let starred = matches.contains { $0.line.starred }
+        let part = BubblePart(id: index, text: piece.text, bold: starred, lineId: piece.lineId)
+
+        if var last = bubbles.last, last.speaker == speaker, piece.start - last.end < turnPauseSec {
+            last.parts.append(part)
+            last.end = max(last.end, piece.end)
+            last.lineIds += matches.map(\.line.id).filter { !last.lineIds.contains($0) }
+            last.starred = last.starred || starred
+            bubbles[bubbles.count - 1] = last
+        } else {
+            bubbles.append(
+                Bubble(
+                    id: index, speaker: speaker, start: piece.start, end: piece.end,
+                    parts: [part], lineIds: matches.map(\.line.id), starred: starred
+                )
+            )
+        }
+    }
+    return bubbles
+}
+
+/// One bubble: the speaker name and time on top, then all the words as one paragraph.
+/// Starred lines show in bold.
 struct TurnBubble: View {
-    let turn: Turn
+    let bubble: Bubble
     let onStar: () -> Void
 
     var body: some View {
-        let color = turn.speaker.map(speakerColor) ?? .secondary
+        let color = bubble.speaker.map(speakerColor) ?? .secondary
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(turn.speaker ?? "Someone")
+                Text(bubble.speaker ?? "Someone")
                     .font(.caption)
                     .bold()
                     .foregroundStyle(color)
                 Spacer()
-                Text(clock(turn.start))
+                Text(clock(bubble.start))
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -469,12 +571,12 @@ struct TurnBubble: View {
                 paragraph
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: onStar) {
-                    Image(systemName: turn.anyStarred ? "star.fill" : "star")
-                        .foregroundStyle(turn.anyStarred ? Color.yellow : Color.secondary)
+                    Image(systemName: bubble.starred ? "star.fill" : "star")
+                        .foregroundStyle(bubble.starred ? Color.yellow : Color.secondary)
                         .imageScale(.large)
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(turn.anyStarred ? "Remove star" : "Star this turn")
+                .accessibilityLabel(bubble.starred ? "Remove star" : "Star this")
             }
             .padding(12)
             .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
@@ -483,11 +585,40 @@ struct TurnBubble: View {
     }
 
     private var paragraph: Text {
-        turn.lines.enumerated().reduce(Text("")) { text, item in
-            let (i, line) = item
-            let part = Text((i > 0 ? " " : "") + line.text)
-            return text + (line.starred ? part.bold() : part)
+        bubble.parts.enumerated().reduce(Text("")) { text, item in
+            let (i, part) = item
+            let piece = Text((i > 0 ? " " : "") + part.text)
+            return text + (part.bold ? piece.bold() : piece)
         }
+    }
+}
+
+/// Opens when you tap a bubble with many parts. Pick the part to explain.
+struct PartsSheet: View {
+    let parts: [BubblePart]
+    let onExplain: (BubblePart) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(parts) { part in
+                Text(part.text)
+                    .bold(part.bold)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        dismiss()
+                        onExplain(part)
+                    }
+            }
+            .listStyle(.plain)
+            .navigationTitle("Tap a sentence to explain")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button("Done") { dismiss() }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 

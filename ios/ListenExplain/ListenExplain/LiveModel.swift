@@ -65,11 +65,19 @@ final class LiveModel {
     /// The session that just ended. The Live tab links to its summary.
     private(set) var lastSessionId: Int?
 
-    /// Gray text: the words being said right now, before the Mac sends the line.
-    private(set) var previewText = ""
+    /// Live text from the phone's own speech engine (see PhoneWords). Fixed pieces,
+    /// then the piece that is still changing. Times: seconds since the mic started.
+    private(set) var heard: [HeardText] = []
+    private(set) var heardNow: HeardText?
+    /// true: the Live screen shows the phone's words. false: it shows the Mac lines.
+    private(set) var usesPhoneWords = false
+    /// Quick names from the Mac while someone talks (before the line comes).
+    private(set) var speakerHints: [SpeakerHint] = []
+    /// How many people talk, picked before Listen. nil = not sure.
+    private var speakersCount: Int?
 
     private let capture = AudioCapture()
-    private let preview = LivePreview()
+    private var phoneWords: AnyObject?  // PhoneWords, on iOS 26+
     private let sender = FrameSender()
     // To find the phone time of a Mac line: the Mac counts session time from the
     // audio it got. Its first audio is the first audio of the mic (it waited in a queue).
@@ -84,8 +92,9 @@ final class LiveModel {
     // MARK: - Listen
 
     /// Start a new session.
-    func start(serverURL: String) async {
+    func start(serverURL: String, speakers: Int? = nil) async {
         guard phase == .idle else { return }
+        speakersCount = speakers
         forgetUnfinished()
         await begin(serverURL: serverURL, resuming: nil)
     }
@@ -123,7 +132,6 @@ final class LiveModel {
                 throw LiveError.micNotAllowed
             }
             let api = try APIClient(serverURL: serverURL)
-            let previewOn = await preview.isReady()
 
             // Turn on the mic first. If iOS says no, we stop here, and no empty
             // session is made on the Mac. Audio from now on waits in a small
@@ -134,15 +142,11 @@ final class LiveModel {
             capture.onPaused = { [self] paused in
                 Task { @MainActor in self.micPaused(paused) }
             }
-            if previewOn {
-                capture.onSamples = { [preview] samples, time in preview.add(samples, at: time) }
-                preview.onText = { [self] text in
-                    Task { @MainActor in self.previewText = text }
-                }
-                preview.start()
-            } else {
-                capture.onSamples = nil
-            }
+            heard = []
+            heardNow = nil
+            speakerHints = []
+            usesPhoneWords = false
+            startPhoneWords()
             micStartedAt = Date()
             try capture.start()
 
@@ -169,7 +173,7 @@ final class LiveModel {
             saveOpenSession()
         } catch {
             capture.stop()
-            preview.stop()
+            stopPhoneWords()
             closeSocket()  // this also drops any waiting audio
             phase = .idle
             errorText = error.localizedDescription
@@ -183,7 +187,7 @@ final class LiveModel {
         phase = .stopping
         notice = "Saving the last lines…"
         capture.stop()  // this sends the last piece of audio
-        preview.stop()
+        stopPhoneWords()
 
         guard socket != nil else {
             finish()
@@ -205,7 +209,6 @@ final class LiveModel {
         phase = .idle
         notice = nil
         startedAt = nil
-        previewText = ""
         if keepOpen {
             unfinished = OpenSessionStore.load()
         } else {
@@ -229,11 +232,88 @@ final class LiveModel {
         )
     }
 
+    // MARK: - Words from the phone
+
+    /// Start Apple's speech engine on the phone, if this iPhone has it (iOS 26+).
+    /// Until it is ready (the first time it downloads the language model), and if it
+    /// cannot run, the Live screen shows the Mac lines.
+    private func startPhoneWords() {
+        guard #available(iOS 26, *) else {
+            capture.onSamples = nil
+            return
+        }
+        let words = PhoneWords()
+        phoneWords = words
+        capture.onSamples = { samples, _ in words.add(samples) }
+        words.onFinal = { [self] piece in
+            Task { @MainActor in
+                guard self.phoneWords === words else { return }
+                self.heard.append(piece)
+                self.usesPhoneWords = true
+            }
+        }
+        words.onVolatile = { [self] piece in
+            Task { @MainActor in
+                guard self.phoneWords === words else { return }
+                self.heardNow = piece
+                if piece != nil { self.usesPhoneWords = true }
+            }
+        }
+        Task {
+            if await !words.start() { capture.onSamples = nil }
+        }
+    }
+
+    private func stopPhoneWords() {
+        capture.onSamples = nil
+        if #available(iOS 26, *), let words = phoneWords as? PhoneWords {
+            words.stop()
+        }
+        phoneWords = nil
+        heardNow = nil
+    }
+
+    // MARK: - Bubbles for the Live screen
+
+    /// Phone time (seconds since the mic started) → the Mac's session time.
+    private func sessionTime(_ phoneSec: Double) -> Double {
+        phoneSec + macTimeAtFirstAudio
+    }
+
+    /// What the Live screen shows: one bubble each time a person speaks.
+    /// The text is the phone's words (or the Mac lines, if the phone cannot do it).
+    /// The speaker, star and name come from the Mac lines at the same time.
+    var bubbles: [Bubble] {
+        var pieces: [ShownPiece] = []
+        let phone = heard + (heardNow.map { [$0] } ?? [])
+        if usesPhoneWords, let first = phone.first {
+            // Mac lines from before the phone's words began (for example, after "Continue").
+            let from = sessionTime(first.start)
+            pieces = lines.filter { $0.end <= from + 0.3 }.map { ShownPiece(line: $0) }
+            pieces += phone.map { ShownPiece(text: $0.text, start: sessionTime($0.start), end: sessionTime($0.end)) }
+        } else {
+            pieces = lines.map { ShownPiece(line: $0) }
+        }
+        return makeBubbles(pieces, lines: lines, hints: speakerHints)
+    }
+
+    /// Star a bubble: its Mac lines. If any has a star, all stars are removed instead.
+    func toggleStar(bubble: Bubble) async {
+        let current = lines.filter { bubble.lineIds.contains($0.id) }
+        let targets = current.contains(where: \.starred) ? current.filter(\.starred) : current
+        for line in targets { await toggleStar(line.id) }
+    }
+
+    /// Tag who said every Mac line of a bubble. nil removes the tag.
+    func setSpeaker(_ name: String?, for bubble: Bubble) async {
+        for id in bubble.lineIds { await setSpeaker(name, for: id) }
+    }
+
     // MARK: - WebSocket
 
     private func connect() async throws {
         guard let api, let sessionId else { return }
-        var request = URLRequest(url: api.listenURL(sessionId: sessionId))
+        var request = URLRequest(url: api.listenURL(sessionId: sessionId, speakers: speakersCount))
         request.timeoutInterval = 10
         let task = URLSession.shared.webSocketTask(with: request)
         task.resume()
@@ -277,8 +357,12 @@ final class LiveModel {
                 line.speaker = frame.speaker
                 lines.append(line)
                 saveOpenSession()
-                // The gray text up to this point is now a real line. Keep only what came after.
-                preview.restart(from: micStartedAt.addingTimeInterval(end - macTimeAtFirstAudio))
+            }
+        case "speaker":
+            if let start = frame.start, let end = frame.end, let name = frame.speaker {
+                speakerHints.append(SpeakerHint(start: start, end: end, speaker: name))
+                // Only recent ones are needed: after that, the lines have the speaker.
+                speakerHints.removeAll { $0.end < end - 60 }
             }
         case "error":
             errorText = frame.message
@@ -317,7 +401,7 @@ final class LiveModel {
         }
         // All tries failed. Stop listening. The lines so far are saved on the Mac.
         capture.stop()
-        preview.stop()
+        stopPhoneWords()
         finish(keepOpen: true)
         errorText = "Lost the connection to the Mac. The lines so far are saved."
     }
@@ -372,18 +456,6 @@ final class LiveModel {
             if let i = lines.firstIndex(where: { $0.id == lineId }) { lines[i].speaker = old }
             errorText = "Could not save the name. " + error.localizedDescription
         }
-    }
-
-    /// Star a whole turn. If any line of it has a star, all stars are removed instead.
-    func toggleStar(turn: Turn) async {
-        let current = turn.lines.compactMap { line in lines.first { $0.id == line.id } }
-        let targets = current.contains(where: \.starred) ? current.filter(\.starred) : current
-        for line in targets { await toggleStar(line.id) }
-    }
-
-    /// Tag who said every line of a turn. nil removes the tag.
-    func setSpeaker(_ name: String?, for turn: Turn) async {
-        for line in turn.lines { await setSpeaker(name, for: line.id) }
     }
 
     /// Give one speaker a new name on all lines. New lines of that voice get it too.

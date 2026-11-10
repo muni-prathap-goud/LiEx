@@ -598,6 +598,27 @@ def hear(
     ]
 
 
+# The quick name while someone talks: a voice print of the last this-many seconds.
+QUICK_SPEAKER_SEC = 1.5
+
+
+def quick_speaker(session_id: int, transcriber: live.LiveTranscriber) -> dict | None:
+    """While someone is talking, who is it? A known voice only, from the last 1.5 s.
+
+    The line comes later (after Whisper). This name comes at once, so the phone can
+    show it on its own live words. The line's speaker (from the whole sentence) wins.
+    """
+    if not settings.speaker_detect or not transcriber.cutter.speech_waiting:
+        return None
+    end = transcriber.cutter.now_sec
+    start = end - QUICK_SPEAKER_SEC
+    vector = speakers.voice_print(transcriber.audio_between(start, end))
+    name = speakers.tracker_for(session_id).match(vector)
+    if name is None:
+        return None
+    return {"type": "speaker", "start": start, "end": end, "speaker": name}
+
+
 def save_lines(conn: psycopg.Connection, session_id: int, heard: Heard) -> list[dict]:
     """Save each finished sentence as a line. Return the frames to send."""
     frames = []
@@ -626,12 +647,19 @@ async def send_error(ws: WebSocket, message: str) -> None:
 
 
 @router.websocket("/listen/{session_id}")
-async def listen(ws: WebSocket, session_id: int, url: DbUrl) -> None:
+async def listen(
+    ws: WebSocket,
+    session_id: int,
+    url: DbUrl,
+    speakers_count: Annotated[int | None, Query(alias="speakers", ge=1, le=20)] = None,
+) -> None:
     """Live audio in, sentence lines out.
 
     In:  binary frames of 16 kHz mono 16-bit PCM (about 0.5 s each),
          and the text frame {"type": "stop"} to end.
-    Out: {"type": "line", ...} and {"type": "error", ...} only.
+         ?speakers=3 (optional): how many people talk. Never more speakers than that.
+    Out: {"type": "line", ...}, {"type": "speaker", ...} (a quick name while someone
+         talks) and {"type": "error", ...}.
     """
     await ws.accept()
     try:
@@ -647,6 +675,10 @@ async def listen(ws: WebSocket, session_id: int, url: DbUrl) -> None:
             await send_error(ws, f"Session {session_id} not found.")
             await ws.close(code=4404)
             return
+
+        if speakers_count is not None:
+            db.set_max_speakers(conn, session_id, speakers_count)
+        speakers.tracker_for(session_id, speakers_count or session["max_speakers"])
 
         # Times continue from the session start, also after a reconnect.
         # The last lines (if any) give Whisper context after a reconnect.
@@ -721,6 +753,9 @@ async def _listen_loop(
                     hear, session_id, transcriber, pcm_to_samples(data)
                 )
                 await send_frames(ws, save_lines(conn, session_id, heard))
+                hint = await asyncio.to_thread(quick_speaker, session_id, transcriber)
+                if hint:
+                    await ws.send_json(hint)
                 continue
 
             if _is_stop(message.get("text")):

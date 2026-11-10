@@ -113,7 +113,7 @@ struct SessionDetailView: View {
                         Text("No lines in this session.").foregroundStyle(.secondary)
                     }
                     ForEach(makeTurns(lines)) { turn in
-                        TurnBubble(turn: turn, onStar: { Task { await toggleStar(turn: turn) } })
+                        TurnBubble(bubble: turn.bubble, onStar: { Task { await toggleStar(turn: turn) } })
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 if turn.lines.count == 1 { explaining = turn.lines[0] } else { picking = turn }

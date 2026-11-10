@@ -44,11 +44,14 @@ def pcm_frames(path: Path) -> list[bytes]:
     return [pcm[i : i + FRAME].tobytes() for i in range(0, pcm.size, FRAME)]
 
 
-def receive_until_closed(ws) -> list[dict]:
+def receive_until_closed(ws, quick_names: bool = False) -> list[dict]:
+    """All frames until the server closes. The quick "speaker" frames only if asked."""
     frames = []
     try:
         while True:
-            frames.append(ws.receive_json())
+            frame = ws.receive_json()
+            if quick_names or frame["type"] != "speaker":
+                frames.append(frame)
     except WebSocketDisconnect:
         return frames
 
@@ -200,3 +203,37 @@ def test_live_lines_get_speakers_and_audio_is_saved(client, conn):
     offset = saved_audio.size - audio.size
     assert 0 <= offset < 5 * SAMPLE_RATE  # a busy Mac can be slow here
     assert np.allclose(saved_audio[offset:], audio, atol=0.001)
+
+
+def test_quick_speaker_names_come_while_someone_talks(client, conn):
+    session_id = db.create_session(conn)
+    with client.websocket_connect(f"/listen/{session_id}") as ws:
+        for frame in pcm_frames(TWO_VOICES):
+            ws.send_bytes(frame)
+        ws.send_json({"type": "stop"})
+        frames = receive_until_closed(ws, quick_names=True)
+
+    quick = [f for f in frames if f["type"] == "speaker"]
+    assert quick, "no quick names were sent"
+    assert {f["speaker"] for f in quick} <= {"Speaker 1", "Speaker 2"}
+    assert all(
+        f["end"] - f["start"] == pytest.approx(api.QUICK_SPEAKER_SEC) for f in quick
+    )
+    # A quick name only matches a voice already known: the first one comes after a line.
+    first_line = next(i for i, f in enumerate(frames) if f["type"] == "line")
+    first_quick = next(i for i, f in enumerate(frames) if f["type"] == "speaker")
+    assert first_line < first_quick
+
+
+def test_speakers_count_is_saved_and_used(client, conn):
+    session_id = db.create_session(conn)
+    with client.websocket_connect(f"/listen/{session_id}?speakers=1") as ws:
+        for frame in pcm_frames(TWO_VOICES):
+            ws.send_bytes(frame)
+        ws.send_json({"type": "stop"})
+        frames = receive_until_closed(ws)
+
+    assert db.get_session(conn, session_id)["max_speakers"] == 1
+    assert {f["speaker"] for f in frames} == {
+        "Speaker 1"
+    }  # two voices, but 1 was asked

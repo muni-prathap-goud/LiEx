@@ -109,19 +109,20 @@ struct APIClient {
         _ = try await post("sessions/\(sessionId)/speakers/rename", json: ["old": old, "new": new])
     }
 
-    /// Explain a line. The answer comes in pieces; onText gets each piece at once.
-    /// more = true uses the 15 lines before it and replaces the saved answer.
-    /// Returns true if the answer came from the cache.
+    /// Explain a saved line (lineId), or else plain text. The answer comes in pieces;
+    /// onText gets each piece at once. more = true (lines only) uses the 15 lines before
+    /// it and replaces the saved answer. Returns true if the answer came from the cache.
     @discardableResult
     func explainStream(
-        lineId: Int, more: Bool, onText: (String) -> Void
+        lineId: Int?, text: String, more: Bool, onText: (String) -> Void
     ) async throws -> Bool {
         let path = more ? "explain_more/stream" : "explain/stream"
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = "POST"
         request.timeoutInterval = 120  // a cold model can take a few seconds to start
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["line_id": lineId])
+        let body: [String: Any] = lineId.map { ["line_id": $0] } ?? ["text": text]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
@@ -163,10 +164,14 @@ struct APIClient {
     }
 
     /// The WebSocket address for live audio: https → wss.
-    func listenURL(sessionId: Int) -> URL {
+    /// speakers: how many people talk (nil = not sure, or keep what the Mac has).
+    func listenURL(sessionId: Int, speakers: Int? = nil) -> URL {
         let url = baseURL.appending(path: "listen/\(sessionId)")
         var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
         parts.scheme = baseURL.scheme == "https" ? "wss" : "ws"
+        if let speakers {
+            parts.queryItems = [URLQueryItem(name: "speakers", value: String(speakers))]
+        }
         return parts.url!
     }
 

@@ -82,8 +82,11 @@ def voice_print(audio: np.ndarray) -> np.ndarray | None:
 class SpeakerTracker:
     """The voices heard so far in one session. Gives each new line a label."""
 
-    def __init__(self, threshold: float) -> None:
+    def __init__(self, threshold: float, max_speakers: int | None = None) -> None:
         self.threshold = threshold
+        self.max_speakers = (
+            max_speakers  # never more people than this (None = no limit)
+        )
         self._names: list[str] = []
         self._sums: list[np.ndarray] = []  # sum of the voice prints of each speaker
         self._last: str | None = None
@@ -94,7 +97,8 @@ class SpeakerTracker:
             return self._last  # no voice print: most likely the same person
         best, score = self._closest(vector)
         is_short = duration_sec < SHORT_LINE_SEC
-        if best is None or (score < self.threshold and not is_short):
+        full = self.max_speakers is not None and len(self._names) >= self.max_speakers
+        if best is None or (score < self.threshold and not is_short and not full):
             self._names.append(auto_name(len(self._names) + 1))
             self._sums.append(np.zeros_like(vector))
             best = len(self._names) - 1
@@ -104,6 +108,19 @@ class SpeakerTracker:
             self._sums[best] += vector  # nothing better yet
         self._last = self._names[best]
         return self._last
+
+    def match(self, vector: np.ndarray | None) -> str | None:
+        """A known voice that sounds like this, or None. Learns nothing, adds nobody.
+
+        For the quick name while someone is still talking: a short piece of audio
+        is too weak to say "this is a new person".
+        """
+        if vector is None:
+            return None
+        best, score = self._closest(vector)
+        return (
+            self._names[best] if best is not None and score >= self.threshold else None
+        )
 
     @property
     def voice_count(self) -> int:
@@ -131,11 +148,14 @@ _trackers: dict[int, SpeakerTracker] = {}
 _trackers_lock = threading.Lock()
 
 
-def tracker_for(session_id: int) -> SpeakerTracker:
+def tracker_for(session_id: int, max_speakers: int | None = None) -> SpeakerTracker:
     with _trackers_lock:
         if session_id not in _trackers:
             _trackers[session_id] = SpeakerTracker(settings.speaker_threshold)
-        return _trackers[session_id]
+        tracker = _trackers[session_id]
+        if max_speakers is not None:
+            tracker.max_speakers = max_speakers
+        return tracker
 
 
 def rename_live(session_id: int, old: str, new: str) -> None:
@@ -203,7 +223,8 @@ def fix_speakers(conn: psycopg.Connection, session_id: int) -> None:
         return
     rows = db.get_lines(conn, session_id)
     if rows:
-        labels = _labels_for(rows, audio)
+        session = db.get_session(conn, session_id)
+        labels = _labels_for(rows, audio, session["max_speakers"] if session else None)
         changes = [
             (row["id"], name)
             for row, name in zip(rows, labels, strict=True)
@@ -216,7 +237,9 @@ def fix_speakers(conn: psycopg.Connection, session_id: int) -> None:
     forget(session_id)
 
 
-def _labels_for(rows: list[dict], audio: np.ndarray) -> list[str | None]:
+def _labels_for(
+    rows: list[dict], audio: np.ndarray, max_speakers: int | None = None
+) -> list[str | None]:
     """Two passes over the whole meeting.
 
     1. The same steps as live: learn each person's voice from all their lines.
@@ -226,17 +249,52 @@ def _labels_for(rows: list[dict], audio: np.ndarray) -> list[str | None]:
     groups. These two passes did not.)
     """
     vectors = [voice_print(cut(audio, r["start_sec"], r["end_sec"])) for r in rows]
-    tracker = SpeakerTracker(settings.speaker_threshold)
+    tracker = SpeakerTracker(settings.speaker_threshold, max_speakers)
     for r, v in zip(rows, vectors, strict=True):
         tracker.label(v, r["end_sec"] - r["start_sec"])
     if not tracker.voice_count:
         return [row["speaker"] for row in rows]  # too little audio to say more
 
     groups = [tracker.closest(v) if v is not None else None for v in vectors]
+    groups = _merge_small_groups(rows, vectors, groups)
     for i in range(1, len(groups)):
         if groups[i] is None:  # no voice print: same as the line before
             groups[i] = groups[i - 1]
     return _names_for(rows, groups)
+
+
+# A "speaker" with less speech than this is almost always one person's voice
+# that sounded different for a moment. After Stop it joins the closest voice.
+SMALL_SPEAKER_SEC = 4.0
+
+
+def _merge_small_groups(
+    rows: list[dict], vectors: list[np.ndarray | None], groups: list[int | None]
+) -> list[int | None]:
+    talk: dict[int, float] = {}
+    for r, g in zip(rows, groups, strict=True):
+        if g is not None:
+            talk[g] = talk.get(g, 0.0) + r["end_sec"] - r["start_sec"]
+    big = {g for g, sec in talk.items() if sec >= SMALL_SPEAKER_SEC}
+    if not big or len(big) == len(talk):
+        return groups  # nothing small, or no real voice to join
+
+    def center(g: int) -> np.ndarray:
+        vs = [
+            v for v, x in zip(vectors, groups, strict=True) if x == g and v is not None
+        ]
+        c = np.mean(vs, axis=0)
+        return c / (np.linalg.norm(c) or 1.0)
+
+    centers = {g: center(g) for g in big}
+    merged = list(groups)
+    for i, (g, v) in enumerate(zip(groups, vectors, strict=True)):
+        if g is not None and g not in big:
+            if v is None:
+                merged[i] = merged[i - 1] if i > 0 else None
+            else:
+                merged[i] = max(centers, key=lambda b: float(centers[b] @ v))
+    return merged
 
 
 def _names_for(rows: list[dict], groups: list[int | None]) -> list[str | None]:

@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS words (
 
 -- The day this word was last in "Words for today". Added in Phase 5.
 ALTER TABLE words ADD COLUMN IF NOT EXISTS last_shown DATE;
+
+-- How many people talk (the user picks it before Listen). NULL = not sure.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS max_speakers INT;
 """
 
 # Columns we return for a line. We skip "search": it is only for Postgres.
@@ -89,12 +92,21 @@ def get_session(conn: psycopg.Connection, session_id: int) -> Row | None:
     """Return the session, plus elapsed_sec: seconds since it started."""
     return conn.execute(
         """
-        SELECT id, title, started_at, ended_at, summary,
+        SELECT id, title, started_at, ended_at, summary, max_speakers,
                extract(epoch FROM now() - started_at)::float AS elapsed_sec
         FROM sessions WHERE id = %s
         """,
         (session_id,),
     ).fetchone()
+
+
+def set_max_speakers(
+    conn: psycopg.Connection, session_id: int, count: int | None
+) -> None:
+    """How many people talk in this session. None = not sure."""
+    conn.execute(
+        "UPDATE sessions SET max_speakers = %s WHERE id = %s", (count, session_id)
+    )
 
 
 def end_session(conn: psycopg.Connection, session_id: int) -> bool:

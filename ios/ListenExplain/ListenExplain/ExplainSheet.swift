@@ -1,8 +1,34 @@
 import SwiftUI
 
+/// What to explain: a saved line (the Mac adds the lines before it as context),
+/// or plain text (words from the phone's live text).
+struct ExplainItem: Identifiable {
+    let id = UUID()
+    let text: String
+    var lineId: Int?
+
+    init(_ part: BubblePart) {
+        text = part.text
+        lineId = part.lineId
+    }
+
+    init(line: LiveLine) {
+        text = line.text
+        lineId = line.id
+    }
+}
+
 /// Opens from the bottom when you tap a line. Shows the explanation while it is written.
 struct ExplainSheet: View {
-    let line: LiveLine
+    let item: ExplainItem
+
+    init(item: ExplainItem) {
+        self.item = item
+    }
+
+    init(line: LiveLine) {
+        item = ExplainItem(line: line)
+    }
 
     @AppStorage(SettingsKey.serverURL) private var serverURL = DefaultSettings.serverURL
     @Environment(\.dismiss) private var dismiss
@@ -17,7 +43,7 @@ struct ExplainSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(line.text)
+                    Text(item.text)
                         .font(.title3)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -45,7 +71,7 @@ struct ExplainSheet: View {
                         .buttonStyle(.bordered)
                     }
 
-                    if !working && !answer.isEmpty {
+                    if !working && !answer.isEmpty && item.lineId != nil {
                         if usedMoreContext {
                             Text("Explained with the 15 lines before it.")
                                 .font(.footnote)
@@ -82,7 +108,7 @@ struct ExplainSheet: View {
         answer = ""
         do {
             let api = try APIClient(serverURL: serverURL)
-            try await api.explainStream(lineId: line.id, more: more) { piece in
+            try await api.explainStream(lineId: item.lineId, text: item.text, more: more) { piece in
                 answer += piece
             }
             if more { usedMoreContext = true }

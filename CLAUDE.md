@@ -7,7 +7,7 @@ I am the only user. I am a non-native English speaker. **Main use case: team mee
 ## Hard rules
 
 - **Local only.** Speech-to-text and the language model run on the Mac Mini. Never call OpenAI, Anthropic, Google or any other hosted AI API from this project.
-  - One exception (decision #17): the iPhone shows live gray preview text with Apple speech recognition, **forced to on-device only** (`requiresOnDeviceRecognition`). It is never saved. The saved lines still come from Whisper on the Mac.
+  - One exception (decision #17): the Live screen on the iPhone shows text from Apple's speech engine (SpeechAnalyzer, iOS 26+), which always runs **on the phone**. This text is never saved. The saved lines still come from Whisper on the Mac.
 - **No public internet exposure.** The phone reaches the Mac only through Tailscale (Serve, never Funnel). Bind servers to localhost or the Tailscale interface, not 0.0.0.0.
 - **Recordings are private.** Store data only in the local Postgres database on this Mac. Never use a cloud database (no Supabase cloud, no hosted Postgres). Do not log transcript text to the console in production mode.
 - **Consent.** The app must show a clear "Recording" state while listening. Never record in the background without me starting it.
@@ -107,7 +107,8 @@ CREATE TABLE sessions (
   started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   ended_at    TIMESTAMPTZ,
   summary     TEXT,
-  memory      TEXT             -- empty in v1. v2 will use this for rolling summary.
+  memory      TEXT,            -- empty in v1. v2 will use this for rolling summary.
+  max_speakers INT             -- how many people talk (picked before Listen). NULL = not sure.
 );
 
 CREATE TABLE lines (
@@ -178,8 +179,10 @@ CREATE TABLE words (
 ### WebSocket format (`/listen/{session_id}`)
 
 - **Client → server:** binary frames of raw audio, **16 kHz, mono, 16-bit PCM**, about 0.5 s per frame. Same format from iPhone and from browser (AudioWorklet). A text frame `{"type":"stop"}` ends the stream.
+- **Client → server, optional:** `?speakers=3` on the URL = how many people talk. Never more speakers than that. Saved in `sessions.max_speakers`.
 - **Server → client:** JSON text frames only:
   - `{"type":"line","id":123,"start":12.4,"end":15.1,"text":"...","speaker":"Speaker 1"}` (`speaker` is null if detection is off)
+  - `{"type":"speaker","start":40.9,"end":42.4,"speaker":"Speaker 2"}`: a quick name while someone talks (about every 0.5 s, from the last 1.5 s). Known voices only, never a new speaker. The phone puts it on its own live words until the line comes.
   - `{"type":"error","message":"..."}`
 - **No `partial` frames from the server.** (Live words come from the phone itself, see decision #17.) Whisper is not real-time. Partials would require running Whisper multiple times on the same audio and give text that keeps changing. We only send a line when it is final and saved.
 
@@ -253,7 +256,9 @@ The full prompt text is in `prompts.py`. Main ideas:
 - Library: `sherpa-onnx` (no PyTorch). Voice model: `nemo_en_titanet_small.onnx` (38 MB) in `server/models/`, path in `SPEAKER_MODEL`. Download once from the sherpa-onnx GitHub releases (`speaker-recongition-models`). Works offline after that. `SPEAKER_DETECT=false` turns it all off.
 - **Live:** each new line gets a voice print (~50 ms). It is compared with the voices of this session. Score ≥ `SPEAKER_THRESHOLD` (0.4) → the same "Speaker N". Else a new speaker. A line under 1 s ("Okay.") never makes a new speaker; it goes to the closest voice. No voice print (too short) → same as the line before.
 - **Meeting audio** is saved while listening to `AUDIO_DIR/session-{id}.pcm` (raw 16-bit PCM, byte place = session time; folder 700, file 600). It is deleted right after the check after Stop. `KEEP_AUDIO=true` keeps it (testing only).
-- **After Stop** (first step of the background job, before words and summary): two passes over all lines with the saved audio. Pass 1 = the same steps as live, to learn each voice. Pass 2 = every line goes to the closest final voice (fixes early lines). Not `FastClustering`: on a real meeting it split one person into many groups. Names: a typed name wins if most lines of that voice have it; else "Speaker N" by who spoke first. Lines with a typed name are never changed.
+- **How many people:** picked on the phone before Listen (`?speakers=N`). Live and after Stop, never more speakers than N: a new voice goes to the closest known one.
+- **Quick names:** see the `speaker` frame in the WebSocket format. The name shows ~0.5–1 s after the words (the line takes 1–3 s).
+- **After Stop** (first step of the background job, before words and summary): two passes over all lines with the saved audio. Pass 1 = the same steps as live, to learn each voice. Pass 2 = every line goes to the closest final voice (fixes early lines). Not `FastClustering`: on a real meeting it split one person into many groups. Then a speaker with less than 4 s of speech (`SMALL_SPEAKER_SEC`) joins the closest voice: it is almost always one person who sounded different for a moment. Names: a typed name wins if most lines of that voice have it; else "Speaker N" by who spoke first. Lines with a typed name are never changed.
 - Tests (2026-11-05):
   - macOS voices: 12/12 turns right with 3 voices.
   - Real meeting video on the Mac speakers, phone across the room (very quiet sound): wespeaker + 0.5 gave 11 speakers and split the host into 9. titanet + 0.4 gave 7 speakers, the host 30/32 lines in one voice, other people kept apart. On this far, quiet sound one person's lines score only ~0.5 with each other, so the threshold must stay low.
@@ -394,7 +399,8 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 14 | Explain speed | Stream the answer (`/explain/stream`). Load the model when a live session opens, and ping Ollama while listening so it stays loaded. After Stop, the normal `OLLAMA_KEEP_ALIVE` (5 min) applies. | Measured on the M4: the model writes ~21 word-pieces/s, so a full answer takes 4–6 s, plus ~4 s to load a cold model. With streaming + warm-up, the first words show in 0.1–0.7 s. |
 | 15 | MCP client | Local apps only (MCP Inspector, LM Studio). Not Claude Desktop. | The tools return meeting text. A cloud AI app would send it off the Mac. Decided 2026-11-05. |
 | 16 | Who is speaking | sherpa-onnx + titanet voice model, threshold 0.4. Live label per line, then a two-pass check of all lines after Stop. Audio kept only until that check. Typed names always win. (Was: v2, speechbrain or pyannote.) | Light (no PyTorch, 38 MB model), offline, free license. titanet told people apart much better than wespeaker on far, quiet sound. pyannote needs PyTorch and a HuggingFace account. Live blocks by speaker read like a real conversation. Decided 2026-11-05. |
-| 17 | Live words while people talk | The iPhone shows gray preview text (Apple speech, on-device only). When the Mac sends a line, the preview starts again from the end of that line. If the phone cannot do on-device recognition, there is no preview. | I wanted to see the words as they are said, like dictation. Whisper on the Mac cannot do that. The preview is local and never saved, so privacy stays the same. Decided 2026-11-05. |
+| 17 | Live words while people talk | The Live screen shows the phone's own text (Apple SpeechAnalyzer, on the phone, iOS 26+): one style, never cleared or replaced. Each piece has exact times, so it gets the speaker (and star, name) of the Mac lines at the same time. A bubble starts on a new speaker or a 10 s pause. Explain on live text sends the text. History, summary, words and search use the Mac's Whisper lines. No iOS 26: the Live screen shows the Mac lines. | I wanted to see the words as they are said, like dictation, in one smooth text. A first try (gray preview replaced by Mac lines) felt like two things and missed short replies. The phone text is local and never saved. Decided 2026-11-08. |
+| 18 | Speech-to-text engine | Parakeet TDT 0.6B v2 on MLX (graphics chip), beam search with the word list boosted at 3.0. Whisper `small.en` stays as a fallback behind `STT_ENGINE`. | Measured on this Mac (2026-11-09): 0.25 s per chunk vs 1.5 s for Whisper on the CPU; live delay 1.8 s avg / 3.0 s max vs 2.7 / 4.8. On a test with computer voices Whisper was a little more accurate (5.7% vs 7.7% wrong words); published tests on real meetings favor Parakeet, and real recordings decide. Boost 5+ breaks the text. Research report: `reports/Local speech and LLM model choices.md`. |
 
 ## Non-negotiables (please re-read before every change)
 

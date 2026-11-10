@@ -4,6 +4,8 @@ import Foundation
 enum SettingsKey {
     static let serverURL = "serverURL"
     static let keepScreenOn = "keepScreenOn"
+    /// How many people talk. 0 = not sure.
+    static let speakersCount = "speakersCount"
 }
 
 /// Values we use until the user changes them in Settings.
@@ -11,4 +13,5 @@ enum DefaultSettings {
     /// The Mac Mini on the private Tailscale network. Only my own devices can open it.
     static let serverURL = "https://your-mac.your-tailnet.ts.net"
     static let keepScreenOn = true
+    static let speakersCount = 0
 }
