@@ -7,6 +7,14 @@ new words. Everything runs on my own Mac. No cloud AI, no data leaves my home ne
 
 I built it for myself, with Claude Code as a helper. It is a hobby project, not a product.
 
+## Demo
+
+![Live lines and Explain in the app](docs/demo.gif)
+
+[Watch the 2-minute demo video](docs/demo.mp4):
+live lines with speakers, Explain, Stop, and the summary. Recorded in the iPhone Simulator
+with a made-up meeting spoken by Mac voices, so no real people are in it.
+
 ## What it does
 
 - **Live text while people talk.** The iPhone shows the words right away (Apple's on-device
