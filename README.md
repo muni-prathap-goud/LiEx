@@ -11,7 +11,7 @@ I built it for myself, with Claude Code as a helper. It is a hobby project, not 
 
 ![Live lines and Explain in the app](docs/demo.gif)
 
-[Watch the 2-minute demo video](docs/demo.mp4):
+[Watch the demo video (1 min 40 s)](docs/demo.mp4):
 live lines with speakers, Explain, Stop, and the summary. Recorded in the iPhone Simulator
 with a made-up meeting spoken by Mac voices, so no real people are in it.
 

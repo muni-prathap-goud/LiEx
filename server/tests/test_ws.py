@@ -154,12 +154,23 @@ def test_lines_are_saved_when_connection_drops(conn):
 # ---------- Keep the language model warm while listening ----------
 
 
-def test_model_is_warmed_up_when_listening_starts(client, conn, warm_ups):
+def test_model_is_warmed_up_after_the_first_line(client, conn, warm_ups):
+    session_id = db.create_session(conn)
+    with client.websocket_connect(f"/listen/{session_id}") as ws:
+        for frame in pcm_frames(AUDIO):
+            ws.send_bytes(frame)
+        ws.send_json({"type": "stop"})
+        receive_until_closed(ws)
+    assert len(warm_ups) >= 1
+
+
+def test_model_is_not_warmed_up_before_any_line(client, conn, warm_ups):
+    # Loading the language model at the start starved the speech models.
     session_id = db.create_session(conn)
     with client.websocket_connect(f"/listen/{session_id}") as ws:
         ws.send_json({"type": "stop"})
         receive_until_closed(ws)
-    assert len(warm_ups) >= 1
+    assert warm_ups == []
 
 
 @pytest.mark.parametrize(

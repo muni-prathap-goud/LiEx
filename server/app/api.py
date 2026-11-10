@@ -710,11 +710,14 @@ async def listen(
             start_sec=session["elapsed_sec"],
             context=" ".join(row["text"] for row in recent),
         )
-        # Load the language model now and keep it loaded while we listen,
-        # so Explain does not wait for the model to load.
-        warm = asyncio.create_task(_keep_model_warm())
+        # Keep the language model loaded while we listen, so Explain does not
+        # wait for it. But load it only after the first line is out: loading
+        # 7 GB into the graphics chip starves the speech models (measured:
+        # the first lines came 20 s late when it loaded at the start).
+        first_line = asyncio.Event()
+        warm = asyncio.create_task(_keep_model_warm(first_line))
         try:
-            await _listen_loop(ws, conn, session_id, transcriber)
+            await _listen_loop(ws, conn, session_id, transcriber, first_line)
         finally:
             warm.cancel()
     finally:
@@ -741,12 +744,21 @@ def keep_warm_every_sec() -> float:
     return max(20.0, seconds * 0.8)
 
 
-async def _keep_model_warm() -> None:
+# If nobody talks, load the language model after this long anyway.
+WARM_UP_WAIT_SEC = 30.0
+
+
+async def _keep_model_warm(first_line: asyncio.Event | None = None) -> None:
     """While a live session is open, ask Ollama to keep the model loaded.
 
-    After Stop, the pings end. Ollama then unloads the model after
-    OLLAMA_KEEP_ALIVE, the same as before.
+    The first load waits for the first line (or WARM_UP_WAIT_SEC). After Stop,
+    the pings end. Ollama then unloads the model after OLLAMA_KEEP_ALIVE.
     """
+    if first_line is not None:
+        try:
+            await asyncio.wait_for(first_line.wait(), WARM_UP_WAIT_SEC)
+        except TimeoutError:
+            pass
     while True:
         await asyncio.to_thread(llm.warm_up)
         await asyncio.sleep(keep_warm_every_sec())
@@ -757,6 +769,7 @@ async def _listen_loop(
     conn: psycopg.Connection,
     session_id: int,
     transcriber: live.LiveTranscriber,
+    first_line: asyncio.Event | None = None,
 ) -> None:
     try:
         while True:
@@ -776,6 +789,8 @@ async def _listen_loop(
                     hear, session_id, transcriber, pcm_to_samples(data)
                 )
                 await send_frames(ws, save_lines(conn, session_id, heard))
+                if heard and first_line is not None:
+                    first_line.set()
                 hint = await asyncio.to_thread(quick_speaker, session_id, transcriber)
                 if hint:
                     await ws.send_json(hint)

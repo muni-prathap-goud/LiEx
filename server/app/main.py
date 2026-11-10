@@ -8,8 +8,10 @@ While coding:  uvicorn app.main:app --host 127.0.0.1 --port 8765
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
+import numpy as np
 import psycopg
 import uvicorn
 from fastapi import FastAPI
@@ -34,8 +36,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             speakers.get_diarizer()
         else:
             speakers.get_extractor()
+    warm_up_models()
     async with mcp_server.server.session_manager.run():  # the /mcp endpoint
         yield
+
+
+# A 5 s clip of a Mac voice ("Hi John. The deadline is Friday. ..."), used only
+# to warm up the models at startup. Silence is not enough: the name-boost tables
+# are built while real words are decoded.
+WARMUP_WAV = Path(__file__).parent / "warmup.wav"
+
+
+def warm_up_models() -> None:
+    """Run the speech models once on a short clip of real speech.
+
+    Their first run sets things up on the graphics chip and builds the
+    name-boost tables, which took 12 s on the first line of a meeting.
+    Better now than then.
+    """
+    try:
+        audio = stt.load_audio_file(WARMUP_WAV)
+    except stt.AudioError:
+        audio = np.zeros(stt.SAMPLE_RATE, dtype=np.float32)
+    stt.transcribe_words(audio)
+    if settings.speaker_detect and settings.speaker_engine == "nemotron":
+        probe = speakers.LiveDiarizer()
+        probe.add(0.0, audio)
+        probe.finish()
 
 
 # Build the /mcp endpoint first: this also makes its session manager.
