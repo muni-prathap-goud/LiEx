@@ -69,6 +69,7 @@ class Settings:
     max_chunk_sec: float
     lookback_sec: float
     line_join_wait_sec: float
+    auto_level_max_gain: float
     speaker_detect: bool
     speaker_engine: str
     nemotron_model: str
@@ -117,6 +118,7 @@ def load_settings() -> Settings:
         max_chunk_sec=_get_float("MAX_CHUNK_SEC", 10.0),
         lookback_sec=_get_float("LOOKBACK_SEC", 0.5),
         line_join_wait_sec=_get_float("LINE_JOIN_WAIT_SEC", 2.0),
+        auto_level_max_gain=_get_float("AUTO_LEVEL_MAX_GAIN", 30.0),
         speaker_detect=_get_bool("SPEAKER_DETECT", True),
         speaker_engine=_get_str("SPEAKER_ENGINE", "nemotron").strip().lower(),
         nemotron_model=_get_str("NEMOTRON_MODEL", "nvidia/Nemotron-3-Diarization"),

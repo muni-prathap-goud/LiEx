@@ -15,7 +15,9 @@ import pytest
 from app import stt
 from app.config import settings
 from app.live import (
+    LEVEL_TARGET,
     AudioCutter,
+    AutoLevel,
     Chunk,
     LiveTranscriber,
     chunk_to_sentences,
@@ -301,3 +303,50 @@ def test_hurry_cuts_the_next_chunk_sooner():
     assert real_length(first_hurried) <= 2.5 + 0.6  # the look-back and a little slack
     hurried.hurry(None)
     assert hurried._chunk_limit == normal._chunk_limit
+
+
+# ---------- Auto level: quiet sound is made louder before the speech detector ----------
+
+
+def test_normal_sound_is_not_changed():
+    level = AutoLevel(max_gain=30.0)
+    frame = np.full(FRAME, 0.5, dtype=np.float32)
+    out = level.apply(frame)
+    assert level.gain == 1.0
+    assert np.array_equal(out, frame)
+
+
+def test_quiet_sound_is_made_louder_up_to_the_target():
+    level = AutoLevel(max_gain=30.0)
+    frame = np.full(FRAME, 0.05, dtype=np.float32)
+    out = level.apply(frame)
+    assert abs(float(out.max()) - LEVEL_TARGET) < 1e-5
+    assert abs(level.gain - LEVEL_TARGET / 0.05) < 1e-5
+
+
+def test_gain_never_goes_over_the_limit():
+    level = AutoLevel(max_gain=30.0)
+    out = level.apply(np.full(FRAME, 0.001, dtype=np.float32))
+    assert level.gain == 30.0
+    assert abs(float(out.max()) - 0.03) < 1e-5
+
+
+def test_a_loud_word_keeps_the_gain_low_for_a_while():
+    level = AutoLevel(max_gain=30.0)
+    level.apply(np.full(FRAME, 0.6, dtype=np.float32))
+    level.apply(np.full(FRAME, 0.01, dtype=np.float32))  # a quiet frame right after
+    assert level.gain < 1.1  # the remembered peak is still high
+
+
+def test_auto_level_off():
+    level = AutoLevel(max_gain=0.0)
+    frame = np.full(FRAME, 0.01, dtype=np.float32)
+    assert np.array_equal(level.apply(frame), frame)
+
+
+def test_quiet_recording_still_gives_all_lines():
+    # The same recording at 1/60 of its level, like a phone far from the people.
+    lines = live_lines(load_audio_file(THREE_SENTENCES) / 60.0)
+    texts = [plain(s.text) for s in lines]
+    assert len(texts) == 3
+    assert texts[1] == "the deadline is friday"

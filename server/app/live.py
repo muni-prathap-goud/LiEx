@@ -71,6 +71,12 @@ HOLD_MAX_SEC = 20.0
 HELD_MAX_CHUNK_SEC = 2.5
 # How much past audio we keep, so we can run Whisper again on a held line.
 HISTORY_SEC = 30.0
+
+# Quiet sound (the phone on a table, far from the people) is made louder before the
+# speech detector. A real meeting came in at 1/60 of the normal level:
+# as recorded, 11 lines came out; made louder, 43 lines.
+LEVEL_TARGET = 0.3  # where the loudest recent sound should land (full scale = 1.0)
+LEVEL_DECAY = 0.98  # per 0.5 s frame: the remembered peak falls to half in ~17 s
 # When we run Whisper again, we start this much before the held line.
 RERUN_LEAD_SEC = 0.3
 
@@ -95,6 +101,31 @@ def find_speech(audio: np.ndarray, min_silence_ms: int) -> list[tuple[int, int]]
         speech_pad_ms=0,
     )
     return [(s["start"], s["end"]) for s in get_speech_timestamps(audio, options)]
+
+
+class AutoLevel:
+    """Make quiet sound louder, slowly, so the speech detector hears far voices.
+
+    Normal sound (peak at LEVEL_TARGET or more) is not changed. The gain follows
+    the loudest recent sound, so one loud word does not make the next words jump.
+    """
+
+    def __init__(self, max_gain: float | None = None) -> None:
+        self.max_gain = settings.auto_level_max_gain if max_gain is None else max_gain
+        self._peak = 0.0
+        self.gain = 1.0
+
+    def apply(self, samples: np.ndarray) -> np.ndarray:
+        if self.max_gain <= 1.0 or samples.size == 0:
+            return samples
+        peak = float(np.abs(samples).max())
+        self._peak = max(peak, self._peak * LEVEL_DECAY)
+        if self._peak <= 0.0:
+            return samples
+        self.gain = min(self.max_gain, max(1.0, LEVEL_TARGET / self._peak))
+        if self.gain == 1.0:
+            return samples
+        return np.clip(samples * self.gain, -1.0, 1.0)
 
 
 class AudioCutter:
@@ -289,9 +320,10 @@ class LiveTranscriber:
         self._history_start_sec = start_sec
         self._held: Sentence | None = None
         self._sent_until_sec = start_sec  # end time of the last line we sent
+        self.level = AutoLevel()
 
     def add_audio(self, samples: np.ndarray) -> list[Sentence]:
-        samples = samples.astype(np.float32)
+        samples = self.level.apply(samples.astype(np.float32))
         self._remember(samples)
         lines = []
         for chunk in self.cutter.add(samples):

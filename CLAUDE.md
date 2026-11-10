@@ -192,14 +192,15 @@ CREATE TABLE words (
 
 ### Server logic for live listening
 
-1. Buffer incoming audio in memory.
-2. Run **VAD** on the buffer. Silence threshold: ~300 ms.
-3. When VAD finds silence after talking (or after 10 seconds of continuous speech), take that chunk.
-4. Include a **0.5-second look-back** from before the chunk start, so Whisper has edge context.
+1. Make quiet sound louder (`AutoLevel` in `live.py`): the loudest recent sound is brought up to 0.3 of full scale, at most `AUTO_LEVEL_MAX_GAIN` (30) times, falling slowly. Normal sound is not changed. Only the speech path sees this; the saved audio and the speaker model get the original sound.
+2. Buffer incoming audio in memory.
+3. Run **VAD** on the buffer. Silence threshold: ~300 ms.
+4. When VAD finds silence after talking (or after 10 seconds of continuous speech), take that chunk.
+5. Include a **0.5-second look-back** from before the chunk start, so Whisper has edge context.
    - After a cut at a pause, the look-back is only silence. Keep all words. (Whisper's time for the first word is often a little early. Dropping by time here would lose real words like "The".)
    - After a forced 10 s cut, the look-back is the end of the last chunk. Drop words whose middle is inside the look-back, so no word is saved twice.
    - A forced cut looks for the best point in the last 2 s: a 100 ms pause, or else the quietest 20 ms (the dip between two words). Never cut in the middle of a word if we can help it.
-5. Send the chunk to the speech model (Parakeet; or Whisper) with word-level timestamps turned on. Whisper also gets:
+6. Send the chunk to the speech model (Parakeet; or Whisper) with word-level timestamps turned on. Whisper also gets:
    - **Context:** the last ~40 words said (`initial_prompt`). Helps topic, spelling and punctuation.
    - **Word list:** names and work words from `WHISPER_WORDS` in `.env`. Put them **inside the prompt text** ("Words: Priya, GTM. <context>"). Do **not** use Whisper's `hotwords` option: in a test, it made Whisper skip half of a chunk that started mid-speech.
 
@@ -207,12 +208,12 @@ CREATE TABLE words (
    - VAD ignores speech shorter than `VAD_MIN_SPEECH_MS` (250 ms): coughs, clicks.
    - Drop Whisper segments with `no_speech_prob > 0.6` and `avg_logprob < -1.0` (Whisper's own "not speech" rule).
    - On chunks under 1.5 s, drop known noise phrases ("Thanks for watching!", "you", "Bye.", "um").
-6. **Group the timed words into sentences** using `sentence.py`. Walk through the words one by one. A word ending in `. ? !` closes the sentence, unless it is a short form (`Mr.`, `Mrs.`, `U.S.A.`, `p.m.`, etc.). `3.5` is safe because the dot is inside the word. Drop the look-back words before grouping.
-7. Each sentence gets `start_sec` from its first word and `end_sec` from its last word. No text matching is needed.
-8. **Hold short or cut-off lines.** A line with fewer than 4 words, or with no end mark, is held. If more speech comes within `LINE_JOIN_WAIT_SEC` (2 s), run the model again on the held audio + the new chunk together, and let it decide if it is one sentence or two. If no speech comes, send the held line as it is. (Whisper adds a dot at the end of almost every chunk it hears alone, so joining by text does not work. Re-running on the joined audio does.) While a line is held, the cutter **hurries**: the next chunk is cut after 2.5 s of speech (`HELD_MAX_CHUNK_SEC`), not 10 s, so the join runs soon. Parakeet leaves cut-off sentences without an end mark (honest), so without the hurry a held line waited for the whole next chunk.
-9. Save each sentence as its own `lines` row.
-10. Send each line to the client as a `line` frame.
-11. On WebSocket drop: server flushes the buffer and ends the chunk cleanly. Client reconnects.
+7. **Group the timed words into sentences** using `sentence.py`. Walk through the words one by one. A word ending in `. ? !` closes the sentence, unless it is a short form (`Mr.`, `Mrs.`, `U.S.A.`, `p.m.`, etc.). `3.5` is safe because the dot is inside the word. Drop the look-back words before grouping.
+8. Each sentence gets `start_sec` from its first word and `end_sec` from its last word. No text matching is needed.
+9. **Hold short or cut-off lines.** A line with fewer than 4 words, or with no end mark, is held. If more speech comes within `LINE_JOIN_WAIT_SEC` (2 s), run the model again on the held audio + the new chunk together, and let it decide if it is one sentence or two. If no speech comes, send the held line as it is. (Whisper adds a dot at the end of almost every chunk it hears alone, so joining by text does not work. Re-running on the joined audio does.) While a line is held, the cutter **hurries**: the next chunk is cut after 2.5 s of speech (`HELD_MAX_CHUNK_SEC`), not 10 s, so the join runs soon. Parakeet leaves cut-off sentences without an end mark (honest), so without the hurry a held line waited for the whole next chunk.
+10. Save each sentence as its own `lines` row.
+11. Send each line to the client as a `line` frame.
+12. On WebSocket drop: server flushes the buffer and ends the chunk cleanly. Client reconnects.
 
 ## Prompts (in `prompts.py`)
 
@@ -410,6 +411,7 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 17 | Live words while people talk | The Live screen shows the phone's own text (Apple SpeechAnalyzer, on the phone, iOS 26+): one style, never cleared or replaced. Each piece has exact times, so it gets the speaker (and star, name) of the Mac lines at the same time. A bubble starts on a new speaker or a 10 s pause. Explain on live text sends the text. History, summary, words and search use the Mac's Whisper lines. No iOS 26: the Live screen shows the Mac lines. | I wanted to see the words as they are said, like dictation, in one smooth text. A first try (gray preview replaced by Mac lines) felt like two things and missed short replies. The phone text is local and never saved. Decided 2026-11-08. |
 | 18 | Speech-to-text engine | Parakeet TDT 0.6B v2 on MLX (graphics chip), beam search with the word list boosted at 3.0. Whisper `small.en` stays as a fallback behind `STT_ENGINE`. | Measured on this Mac (2026-11-09): 0.25 s per chunk vs 1.5 s for Whisper on the CPU; live delay 1.8 s avg / 3.0 s max vs 2.7 / 4.8. On a test with computer voices Whisper was a little more accurate (5.7% vs 7.7% wrong words); published tests on real meetings favor Parakeet, and real recordings decide. Boost 5+ breaks the text. Research report: `reports/Local speech and LLM model choices.md`. |
 | 19 | Language model | Gemma 4 12B (QAT, 4-bit) via Ollama. Fallback `llama3.1:8b`. | Measured on this Mac on 3 saved sessions (2026-11-09): Gemma 4 12B gave the most faithful summaries (all topics, right decisions and to-dos, fewest invented details). Cost: 7.4 GB (llama 5.0), 13 tok/s, first Explain words after 1.0 s (llama 0.6 s). Qwen3.5 9B q4 fits in 4.7 GB but dropped the Decisions/To do blocks on one session every time. Qwen3.5 4B and Gemma 4 E4B missed idioms or broke the format; Qwen3 8B invented details; gpt-oss-20b needs 14 GB. Full table in `reports/`. Close Xcode (3 GB) during meetings. |
+| 21 | Quiet sound | Make quiet sound louder before the speech detector (auto level, max 30x, slow). | First team meeting with the phone on the table: sound came in at 1/60 of the normal level. The speech detector skipped most of it: 10 lines saved, while the speaker model heard 103 s of talk and a whole speaker was missing. Replay with auto level: 39 lines, 36 of them inside real talk. The phone mic mode is the other half of the fix (`.voiceChat` suppresses far voices). |
 | 20 | Speaker engine | Nemotron-3-Diarization (PyTorch + Transformers on MPS) by default; sherpa-onnx voice prints stay as `SPEAKER_ENGINE=embeddings`. | Tested 2026-11-09 in a separate folder first: 12/12 turns right clean and noisy, ~50 ms compute per step, under 1 GB with PyTorch. The voice-print engine split one person into many on real far-away audio. PyTorch is a heavy package (1 GB on disk), accepted for this gain. NeMo-Speech.cpp (NVIDIA's C++ runtime, no PyTorch, can also do streaming ASR + speakers + name boosting in one server) is a later experiment. |
 
 ## Non-negotiables (please re-read before every change)
