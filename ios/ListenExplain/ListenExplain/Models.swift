@@ -80,12 +80,20 @@ struct WordItem: Identifiable, Decodable {
     let meaning: String
     let example: String?
     let createdAt: Date
+    let sessionId: Int?
     let sessionTitle: String?
 
     enum CodingKeys: String, CodingKey {
         case id, phrase, meaning, example
         case createdAt = "created_at"
+        case sessionId = "session_id"
         case sessionTitle = "session_title"
+    }
+
+    /// "Weekly team sync", or "a meeting on Dec 9" if the meeting has the app's default title.
+    var heardIn: String {
+        if let title = sessionTitle, !title.isEmpty, !title.hasPrefix("iPhone ") { return title }
+        return "a meeting on " + createdAt.formatted(.dateTime.month(.abbreviated).day())
     }
 }
 

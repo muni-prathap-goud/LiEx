@@ -316,28 +316,6 @@ struct MeetingView: View {
     }
 }
 
-/// One saved word: the phrase in bold, its meaning, and an example.
-struct WordRow: View {
-    let phrase: String
-    let meaning: String
-    let example: String?
-    var note: String? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(phrase).font(.headline)
-            Text(meaning)
-            if let example, !example.isEmpty {
-                Text(example).italic().foregroundStyle(.secondary)
-            }
-            if let note {
-                Text(note).font(.caption).foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-}
-
 /// Show Markdown from the language model: **bold** stays bold, and new lines stay.
 func markdown(_ text: String) -> AttributedString {
     let options = AttributedString.MarkdownParsingOptions(

@@ -6,6 +6,9 @@ enum SettingsKey {
     static let keepScreenOn = "keepScreenOn"
     /// How many people talk. 0 = not sure.
     static let speakersCount = "speakersCount"
+    /// The Words tab: the day of today's cards, and the words marked "I Know It" that day.
+    static let wordsDay = "wordsDay"
+    static let wordsKnown = "wordsKnown"
 }
 
 /// Values we use until the user changes them in Settings.
