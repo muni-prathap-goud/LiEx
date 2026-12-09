@@ -48,8 +48,12 @@ struct LiveView: View {
         .onReceive(NotificationCenter.default.publisher(for: DemoMode.explain)) { note in
             if let line = note.object as? LiveLine { explaining = ExplainItem(line: line) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: DemoMode.explainTurn)) { note in
+            if let bubble = note.object as? Bubble { explainingTurn = TurnItem(bubble) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: DemoMode.closeExplain)) { _ in
             explaining = nil
+            explainingTurn = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: DemoMode.showSummary)) { note in
             demoSession = (note.object as? Int).map { DemoSession(id: $0) }
@@ -187,6 +191,9 @@ struct LiveView: View {
             async let sessions = api.sessions()
             mac = (try await health).isOK ? .ready : .problem
             recent = (try? await sessions) ?? recent
+            #if DEBUG
+            if DemoMode.isOn { recent = [] }  // the public demo video must not show real meetings
+            #endif
         } catch APIError.badAddress {
             mac = .noAddress
         } catch {

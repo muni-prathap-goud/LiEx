@@ -388,7 +388,9 @@ private nonisolated final class Flag: @unchecked Sendable {
 // MARK: - Demo mode (DEBUG builds only)
 // Used to record the demo video in the Simulator, where there is no real mic:
 //   -demoWav /path/to/16khz-mono.wav   plays this file into the app as if it were the mic
-//   -demoScript                        taps Listen, Explain, Stop and opens the summary on a timer
+//   -demoScript                        taps Listen, Explain, Explain Everything, Stop and opens
+//                                      the summary on a timer
+// ops/make_demo.sh builds the app, runs it in the Simulator with these and records the video.
 
 /// A fake mic: reads a 16 kHz mono 16-bit WAV and hands out 0.5 s pieces at real speed.
 nonisolated final class DemoCapture: AudioSource, @unchecked Sendable {
@@ -444,6 +446,7 @@ enum DemoMode {
 
     static let explain = Notification.Name("demo.explain")
     static let closeExplain = Notification.Name("demo.closeExplain")
+    static let explainTurn = Notification.Name("demo.explainTurn")
     static let showSummary = Notification.Name("demo.showSummary")
 
     /// The timer script. Runs on the main actor; the UI reacts through notifications.
@@ -460,6 +463,20 @@ enum DemoMode {
         NotificationCenter.default.post(name: explain, object: line)
         await wait(16)
         NotificationCenter.default.post(name: closeExplain, object: nil)
+        // Explain everything one person said: a finished turn (not the last one) with
+        // 2 or more sentences.
+        var turn: Bubble?
+        for _ in 0..<60 where turn == nil {
+            await wait(1)
+            turn = live.bubbles.dropLast().filter { $0.parts.count >= 2 }
+                .max { $0.parts.count < $1.parts.count }
+        }
+        if let turn {
+            await wait(1)
+            NotificationCenter.default.post(name: explainTurn, object: turn)
+            await wait(16)
+            NotificationCenter.default.post(name: closeExplain, object: nil)
+        }
         // Let the rest of the recording play, then Stop.
         while live.phase == .listening, live.lines.count < 18 { await wait(1) }
         await wait(2)
