@@ -59,7 +59,8 @@ APP="$WORK/build/Build/Products/Debug-iphonesimulator/ListenExplain.app"
 
 echo "== 4. Simulator"
 xcrun simctl boot "$DEVICE" 2>/dev/null || true
-open -a Simulator
+# Simulator.app lives inside Xcode, so "open -a Simulator" does not always find it.
+open "$(xcode-select -p)/Applications/Simulator.app" || open -a Simulator || true
 xcrun simctl bootstatus "$DEVICE" -b >/dev/null
 xcrun simctl ui "$DEVICE" appearance light
 xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged \
