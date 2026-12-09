@@ -16,6 +16,10 @@
 #   DEMO_START    where the excerpt starts in the meeting, in seconds (default 60)
 #   DEMO_LENGTH   excerpt length in seconds (default 120)
 #   DEMO_SECONDS  how long to record (default: excerpt length + 60)
+#   DEMO_AUDIO_DELAY  seconds from the start of the video to the first sound (default 4.5).
+#                 The Simulator records no sound, so the meeting audio is added at the end.
+#                 If the voices come before or after the words, change this.
+#   DEMO_ONLY_VIDEO=1  do not record again: only make the mp4 and GIF from the last recording
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,9 +29,12 @@ BUNDLE="com.muni.ListenExplain"
 START="${DEMO_START:-60}"
 LENGTH="${DEMO_LENGTH:-120}"
 SECONDS_TO_RECORD="${DEMO_SECONDS:-$((LENGTH + 60))}"
+AUDIO_DELAY="${DEMO_AUDIO_DELAY:-4.5}"
 AMI_URL="https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/ES2002a/audio/ES2002a.Mix-Headset.wav"
 
 mkdir -p "$WORK"
+
+if [ "${DEMO_ONLY_VIDEO:-0}" != "1" ]; then
 
 echo "== 1. Meeting audio"
 if [ ! -f "$WORK/ES2002a.wav" ]; then
@@ -81,10 +88,20 @@ sleep "$SECONDS_TO_RECORD"
 kill -INT "$RECORDER"
 wait "$RECORDER" || true
 xcrun simctl status_bar "$DEVICE" clear
+fi
+
+if [ ! -f "$WORK/raw.mov" ] || [ ! -f "$WORK/demo.wav" ]; then
+    echo "No recording yet. Run the script once without DEMO_ONLY_VIDEO."
+    exit 1
+fi
 
 echo "== 6. Video and GIF"
-ffmpeg -y -loglevel error -i "$WORK/raw.mov" \
-    -vf "scale=590:-2" -c:v libx264 -crf 28 -pix_fmt yuv420p -movflags +faststart -an \
+# The meeting sound starts when the app starts listening, about AUDIO_DELAY s into the video.
+DELAY_MS=$(awk "BEGIN { printf \"%d\", $AUDIO_DELAY * 1000 }")
+ffmpeg -y -loglevel error -i "$WORK/raw.mov" -i "$WORK/demo.wav" \
+    -map 0:v -map 1:a -af "adelay=${DELAY_MS}:all=1" \
+    -vf "scale=590:-2" -c:v libx264 -crf 28 -pix_fmt yuv420p \
+    -c:a aac -b:a 64k -movflags +faststart \
     "$ROOT/docs/demo.mp4"
 # The GIF: the first 60 s at double speed, small and light enough for the README.
 ffmpeg -y -loglevel error -t 60 -i "$WORK/raw.mov" \
