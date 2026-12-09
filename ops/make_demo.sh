@@ -15,7 +15,6 @@
 #   DEMO_DEVICE   Simulator name, for example "iPhone 17 Pro" (default: the first iPhone Pro)
 #   DEMO_START    where the excerpt starts in the meeting, in seconds (default 60)
 #   DEMO_LENGTH   excerpt length in seconds (default 120)
-#   DEMO_SECONDS  how long to record (default: excerpt length + 75)
 #   DEMO_AUDIO_DELAY  seconds from the start of the video to the first sound. The Simulator
 #                 records no sound, so the meeting audio is added at the end. By default the
 #                 script measures this (the app writes the moment it starts to play the file).
@@ -28,7 +27,6 @@ SERVER="http://127.0.0.1:8765"
 BUNDLE="com.muni.ListenExplain"
 START="${DEMO_START:-60}"
 LENGTH="${DEMO_LENGTH:-120}"
-SECONDS_TO_RECORD="${DEMO_SECONDS:-$((LENGTH + 75))}"
 AMI_URL="https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/ES2002a/audio/ES2002a.Mix-Headset.wav"
 
 mkdir -p "$WORK"
@@ -76,46 +74,87 @@ xcrun simctl install "$DEVICE" "$APP"
 xcrun simctl privacy "$DEVICE" grant microphone "$BUNDLE" || true
 sleep 2
 
-echo "== 5. Record ($SECONDS_TO_RECORD s)"
-rm -f "$WORK/raw.mov" "$WORK/demo.wav.started" "$WORK/recorder.log"
+echo "== 5. Record"
 now() { python3 -c 'import time; print(time.time())'; }
+since() { awk -v a="$(now)" -v b="$REC_START" 'BEGIN { printf "%.2f", a - b }'; }
+status() {
+    curl -fs "$SERVER/sessions/$1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["summary_status"])'
+}
+rm -f "$WORK/raw.mov" "$WORK/demo.wav.started" "$WORK/recorder.log" "$WORK/times"
 xcrun simctl io "$DEVICE" recordVideo --codec h264 --force "$WORK/raw.mov" >"$WORK/recorder.log" 2>&1 &
 RECORDER=$!
 until grep -q "Recording started" "$WORK/recorder.log"; do sleep 0.05; done
-now >"$WORK/recording.started"
+REC_START=$(now)   # the first moment of the video
 sleep 2
 xcrun simctl launch "$DEVICE" "$BUNDLE" \
     -demoWav "$WORK/demo.wav" -demoScript -serverURL "$SERVER"
-sleep "$SECONDS_TO_RECORD"
+echo "LAUNCH=$(since)" >>"$WORK/times"
+
+# The app writes the moment it starts to play the meeting file.
+for _ in $(seq 1 120); do [ -f "$WORK/demo.wav.started" ] && break; sleep 0.5; done
+if [ ! -f "$WORK/demo.wav.started" ]; then
+    echo "The app did not start listening. Look at the Simulator."
+    kill -INT "$RECORDER"; exit 1
+fi
+echo "SOUND=$(awk -v a="$(cat "$WORK/demo.wav.started")" -v b="$REC_START" 'BEGIN { printf "%.2f", a - b }')" >>"$WORK/times"
+sleep 3
+SESSION=$(curl -fs "$SERVER/sessions?limit=1" | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])')
+echo "Demo meeting: $SESSION. Waiting for Stop, then for the summary (Claude: 1 to 2 minutes)."
+
+# Wait for Stop (the summary job starts), then for the summary.
+STOPPED=""
+DONE=""
+for _ in $(seq 1 1200); do
+    STATE=$(status "$SESSION" || echo "none")
+    if [ -z "$STOPPED" ] && [ "$STATE" != "none" ]; then
+        STOPPED=$(since); echo "STOPPED=$STOPPED" >>"$WORK/times"
+    fi
+    if [ "$STATE" = "done" ] || [ "$STATE" = "failed" ]; then
+        DONE=$(since); echo "DONE=$DONE" >>"$WORK/times"
+        echo "Summary: $STATE"
+        break
+    fi
+    sleep 0.5
+done
+sleep 10   # the app checks every 3 s, then shows the summary for a while
 kill -INT "$RECORDER"
 wait "$RECORDER" || true
 xcrun simctl status_bar "$DEVICE" clear
 fi
 
-if [ ! -f "$WORK/raw.mov" ] || [ ! -f "$WORK/demo.wav" ]; then
+if [ ! -f "$WORK/raw.mov" ] || [ ! -f "$WORK/times" ]; then
     echo "No recording yet. Run the script once without DEMO_ONLY_VIDEO."
     exit 1
 fi
 
 echo "== 6. Video and GIF"
-# The meeting sound starts when the app starts to play the file.
-if [ -n "${DEMO_AUDIO_DELAY:-}" ]; then
-    AUDIO_DELAY="$DEMO_AUDIO_DELAY"
-elif [ -f "$WORK/demo.wav.started" ] && [ -f "$WORK/recording.started" ]; then
-    AUDIO_DELAY=$(awk -v a="$(cat "$WORK/demo.wav.started")" -v b="$(cat "$WORK/recording.started")" \
-        'BEGIN { printf "%.2f", a - b }')
+LAUNCH=0; SOUND=4.5; STOPPED=""; DONE=""
+# shellcheck disable=SC1091
+. "$WORK/times"
+SOUND="${DEMO_AUDIO_DELAY:-$SOUND}"
+# Part 1: from the app on screen to a few seconds after Stop.
+# Part 2: the finished summary (the wait for Claude is cut out).
+A0=$(awk -v l="$LAUNCH" 'BEGIN { printf "%.2f", l + 2.4 }')
+if [ -n "$STOPPED" ] && [ -n "$DONE" ]; then
+    A1=$(awk -v s="$STOPPED" 'BEGIN { printf "%.2f", s + 5 }')
+    B0=$(awk -v d="$DONE" 'BEGIN { printf "%.2f", d + 3.5 }')
+    VIDEO="[0:v]trim=start=$A0:end=$A1,setpts=PTS-STARTPTS[v1];
+           [0:v]trim=start=$B0,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=4[v2];
+           [v1][v2]concat=n=2:v=1:a=0,scale=590:-2[v]"
+    AUDIO_END=":end=$A1"
 else
-    AUDIO_DELAY=4.5
+    VIDEO="[0:v]trim=start=$A0,setpts=PTS-STARTPTS,scale=590:-2[v]"
+    AUDIO_END=""
 fi
-echo "Sound starts at $AUDIO_DELAY s"
-DELAY_MS=$(awk "BEGIN { printf \"%d\", $AUDIO_DELAY * 1000 }")
-ffmpeg -y -loglevel error -i "$WORK/raw.mov" -i "$WORK/demo.wav" \
-    -map 0:v -map 1:a -af "adelay=${DELAY_MS}:all=1" \
-    -vf "scale=590:-2" -c:v libx264 -crf 28 -pix_fmt yuv420p \
+DELAY_MS=$(awk -v s="$SOUND" 'BEGIN { printf "%d", s * 1000 }')
+echo "Sound starts at $SOUND s; the video starts at $A0 s"
+ffmpeg -y -loglevel error -i "$WORK/raw.mov" -i "$WORK/demo.wav" -filter_complex "$VIDEO;
+    [1:a]adelay=${DELAY_MS}:all=1,atrim=start=$A0$AUDIO_END,asetpts=N/SR/TB,apad[a]" \
+    -map "[v]" -map "[a]" -shortest -c:v libx264 -crf 28 -pix_fmt yuv420p \
     -c:a aac -b:a 64k -movflags +faststart \
     "$ROOT/docs/demo.mp4"
-# The GIF: the first 60 s at double speed, small and light enough for the README.
-ffmpeg -y -loglevel error -t 60 -i "$WORK/raw.mov" \
+# The GIF: the first 60 s of the video at double speed, small enough for the README.
+ffmpeg -y -loglevel error -t 60 -i "$ROOT/docs/demo.mp4" \
     -vf "setpts=0.5*PTS,fps=6,scale=300:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=bayer" \
     "$ROOT/docs/demo.gif"
 
