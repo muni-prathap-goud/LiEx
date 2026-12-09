@@ -7,11 +7,13 @@ topic, the decisions, a to-do list, and new words to learn.
 
 ![Live lines and Explain in the app](docs/demo.gif)
 
-[Watch the demo video (1 min 27 s)](docs/demo.mp4): live lines with speakers, Explain, Stop,
-and the summary. Recorded in the iPhone Simulator with a 2-minute excerpt of a public
-meeting recording ([AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), ES2002a,
-CC BY 4.0). On a real iPhone the words also appear word by word while people talk; the
-Simulator cannot show that.
+[Watch the demo video with sound (2 min 19 s)](docs/demo.mp4): live lines with speakers,
+Explain on one sentence, Explain everything one person said, Stop, and the summary.
+Recorded in the iPhone Simulator with a 2-minute excerpt of a public meeting recording
+([AMI Meeting Corpus](https://groups.inf.ed.ac.uk/ami/corpus/), ES2002a, CC BY 4.0), made
+by [ops/make_demo.sh](ops/make_demo.sh). The wait while Claude writes the summary is cut
+out. On a real iPhone the words also appear word by word while people talk; the Simulator
+cannot show that.
 
 ## Why I built it
 
@@ -24,10 +26,12 @@ someone else's cloud. So the audio stays on my own devices.
 
 - **Live text while people talk.** The iPhone shows words at once (Apple's on-device speech
   engine). The Mac makes the saved lines with NVIDIA Parakeet, which is better with names.
-- **Who is speaking.** One bubble per person, from NVIDIA Nemotron-3-Diarization, live and
-  again after Stop. Long-press a bubble to give the speaker a name.
-- **Explain.** Tap a line: the meaning in simple English, the tricky words, one example.
+- **Who is speaking.** One block per turn, with the speaker's name and color, from NVIDIA
+  Nemotron-3-Diarization, live and again after Stop. Tap the name to give it a real name.
+- **Explain.** Tap a sentence: the meaning in simple English, the tricky words, one example.
   The first words show in about 1 second.
+- **Explain everything one person said.** Tap the name: what they said in short, their
+  main point, and the tricky phrases they used.
 - **After Stop:** a summary by topic with decisions and to-dos, plus words and phrases to
   learn. "Words for today" shows five of them every day.
 - **Search old meetings**, share a session as text, and ask about meetings through MCP tools.
