@@ -256,7 +256,7 @@ def test_build_prompt(monkeypatch, words, context, prompt):
 def test_word_list_does_not_lose_words(monkeypatch):
     # With Whisper's "hotwords" option, this chunk lost half its words.
     monkeypatch.setattr(
-        stt, "settings", replace(settings, whisper_words="Muniprathap, Priya, GTM, MCP")
+        stt, "settings", replace(settings, whisper_words="Anna, Priya, GTM, MCP")
     )
     for lines in (
         stream_lines(load_audio_file(LONG_TALK)),

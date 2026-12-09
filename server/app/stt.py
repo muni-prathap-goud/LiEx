@@ -242,7 +242,7 @@ def round_times(sentences: list[Sentence]) -> list[Sentence]:
 # ---------- Fix known spelling mistakes ----------
 # The speech model makes the same mistakes again and again ("Pria" for "Priya").
 # WORD_FIXES in .env lists them: "Pria=Priya, Ack me=Acme".
-# A fix matches whole words only, in any case: "pria." -> "Priya.", "Vedas" stays.
+# A fix matches whole words only, in any case: "pria." -> "Priya.", "Prias" stays.
 
 
 def parse_word_fixes(text: str) -> list[tuple[str, str]]:
