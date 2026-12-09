@@ -15,10 +15,10 @@
 #   DEMO_DEVICE   Simulator name, for example "iPhone 17 Pro" (default: the first iPhone Pro)
 #   DEMO_START    where the excerpt starts in the meeting, in seconds (default 60)
 #   DEMO_LENGTH   excerpt length in seconds (default 120)
-#   DEMO_SECONDS  how long to record (default: excerpt length + 60)
-#   DEMO_AUDIO_DELAY  seconds from the start of the video to the first sound (default 4.5).
-#                 The Simulator records no sound, so the meeting audio is added at the end.
-#                 If the voices come before or after the words, change this.
+#   DEMO_SECONDS  how long to record (default: excerpt length + 75)
+#   DEMO_AUDIO_DELAY  seconds from the start of the video to the first sound. The Simulator
+#                 records no sound, so the meeting audio is added at the end. By default the
+#                 script measures this (the app writes the moment it starts to play the file).
 #   DEMO_ONLY_VIDEO=1  do not record again: only make the mp4 and GIF from the last recording
 set -euo pipefail
 
@@ -28,8 +28,7 @@ SERVER="http://127.0.0.1:8765"
 BUNDLE="com.muni.ListenExplain"
 START="${DEMO_START:-60}"
 LENGTH="${DEMO_LENGTH:-120}"
-SECONDS_TO_RECORD="${DEMO_SECONDS:-$((LENGTH + 60))}"
-AUDIO_DELAY="${DEMO_AUDIO_DELAY:-4.5}"
+SECONDS_TO_RECORD="${DEMO_SECONDS:-$((LENGTH + 75))}"
 AMI_URL="https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/ES2002a/audio/ES2002a.Mix-Headset.wav"
 
 mkdir -p "$WORK"
@@ -78,9 +77,12 @@ xcrun simctl privacy "$DEVICE" grant microphone "$BUNDLE" || true
 sleep 2
 
 echo "== 5. Record ($SECONDS_TO_RECORD s)"
-rm -f "$WORK/raw.mov"
-xcrun simctl io "$DEVICE" recordVideo --codec h264 --force "$WORK/raw.mov" &
+rm -f "$WORK/raw.mov" "$WORK/demo.wav.started" "$WORK/recorder.log"
+now() { python3 -c 'import time; print(time.time())'; }
+xcrun simctl io "$DEVICE" recordVideo --codec h264 --force "$WORK/raw.mov" >"$WORK/recorder.log" 2>&1 &
 RECORDER=$!
+until grep -q "Recording started" "$WORK/recorder.log"; do sleep 0.05; done
+now >"$WORK/recording.started"
 sleep 2
 xcrun simctl launch "$DEVICE" "$BUNDLE" \
     -demoWav "$WORK/demo.wav" -demoScript -serverURL "$SERVER"
@@ -96,7 +98,16 @@ if [ ! -f "$WORK/raw.mov" ] || [ ! -f "$WORK/demo.wav" ]; then
 fi
 
 echo "== 6. Video and GIF"
-# The meeting sound starts when the app starts listening, about AUDIO_DELAY s into the video.
+# The meeting sound starts when the app starts to play the file.
+if [ -n "${DEMO_AUDIO_DELAY:-}" ]; then
+    AUDIO_DELAY="$DEMO_AUDIO_DELAY"
+elif [ -f "$WORK/demo.wav.started" ] && [ -f "$WORK/recording.started" ]; then
+    AUDIO_DELAY=$(awk -v a="$(cat "$WORK/demo.wav.started")" -v b="$(cat "$WORK/recording.started")" \
+        'BEGIN { printf "%.2f", a - b }')
+else
+    AUDIO_DELAY=4.5
+fi
+echo "Sound starts at $AUDIO_DELAY s"
 DELAY_MS=$(awk "BEGIN { printf \"%d\", $AUDIO_DELAY * 1000 }")
 ffmpeg -y -loglevel error -i "$WORK/raw.mov" -i "$WORK/demo.wav" \
     -map 0:v -map 1:a -af "adelay=${DELAY_MS}:all=1" \

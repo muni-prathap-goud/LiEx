@@ -399,10 +399,12 @@ nonisolated final class DemoCapture: AudioSource, @unchecked Sendable {
     var onSamples: (@Sendable ([Int16], Date) -> Void)?
 
     private let samples: [Int16]
+    private let path: String
     private let lock = NSLock()
     private var running = false
 
     init(path: String) {
+        self.path = path
         let data = (try? Data(contentsOf: URL(fileURLWithPath: path))) ?? Data()
         let body = data.count > 44 ? data.dropFirst(44) : Data()  // skip the WAV header
         samples = body.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
@@ -410,6 +412,9 @@ nonisolated final class DemoCapture: AudioSource, @unchecked Sendable {
 
     func start() throws {
         lock.withLock { running = true }
+        // ops/make_demo.sh reads this time, so the sound in the video starts at the right moment.
+        let now = String(Date().timeIntervalSince1970)
+        try? now.write(toFile: path + ".started", atomically: true, encoding: .utf8)
         Thread.detachNewThread { [self] in
             let frame = AudioCapture.frameSamples
             var i = 0
@@ -436,6 +441,12 @@ enum DemoMode {
     }
 
     static var isOn: Bool { wavPath != nil }
+    /// How long the demo file plays: 16 kHz, 2 bytes per sample, after a 44-byte header.
+    static var wavSeconds: Double {
+        let size = wavPath.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? Int } ?? 0
+        return Double(max(size - 44, 0)) / 32000
+    }
+
     static var scripted: Bool { CommandLine.arguments.contains("-demoScript") }
     /// Also run the phone's own live words (needs the speech engine in the Simulator).
     static var phoneWords: Bool { CommandLine.arguments.contains("-demoPhoneWords") }
@@ -455,7 +466,9 @@ enum DemoMode {
         guard scripted, isOn else { return }
         let wait = { (s: Double) in try? await Task.sleep(for: .seconds(s)) }
         await wait(2)
+        let startedAt = Date()
         await live.start(serverURL: serverURL, speakers: 4)
+        let playedAll = startedAt.addingTimeInterval(wavSeconds)
         // Explain the longest of the first three lines once they are there.
         while live.lines.count < 3 { await wait(0.5) }
         await wait(1.5)
@@ -477,9 +490,10 @@ enum DemoMode {
             await wait(16)
             NotificationCenter.default.post(name: closeExplain, object: nil)
         }
-        // Let the rest of the recording play, then Stop.
-        while live.phase == .listening, live.lines.count < 18 { await wait(1) }
-        await wait(2)
+        // Let the whole file play (so the sound in the video ends at Stop), then Stop.
+        // A little extra time for the last line.
+        while live.phase == .listening, Date() < playedAll { await wait(0.5) }
+        await wait(3)
         live.stop()
         while live.phase != .idle { await wait(0.5) }
         await wait(2)
