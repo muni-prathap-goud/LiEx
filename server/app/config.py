@@ -147,3 +147,10 @@ def load_settings() -> Settings:
 
 
 settings = load_settings()
+
+# Offline mode for the model files (Parakeet, Nemotron, Whisper). This must be set
+# here, before any Hugging Face library is loaded: the library reads it only once,
+# when it loads. Set later (as before), the server still asked the internet about
+# the models at every start ("unauthenticated requests to the HF Hub" in the log).
+if settings.whisper_offline:
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")

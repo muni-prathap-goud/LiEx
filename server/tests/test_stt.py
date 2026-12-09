@@ -130,3 +130,16 @@ def test_clean_sentences_rounds_and_fixes(monkeypatch):
     monkeypatch.setattr(stt, "settings", replace(stt.settings, word_fixes="Pria=Priya"))
     out = stt.clean_sentences([stt.Sentence("Ask Pria now.", 1.23456, 2.0)])
     assert out == [stt.Sentence("Ask Priya now.", 1.23, 2.0)]
+
+
+def test_offline_mode_is_on_before_hugging_face_loads():
+    """WHISPER_OFFLINE=true must reach the Hugging Face library in time.
+
+    The library reads HF_HUB_OFFLINE once, when it loads. app.config sets it
+    first, so here (after the app and its models are imported) it must be on.
+    """
+    if not stt.settings.whisper_offline:
+        pytest.skip("WHISPER_OFFLINE is false in .env")
+    from huggingface_hub import constants
+
+    assert constants.HF_HUB_OFFLINE
