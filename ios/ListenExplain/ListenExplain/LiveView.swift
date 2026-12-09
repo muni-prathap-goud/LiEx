@@ -16,6 +16,7 @@ struct LiveView: View {
     @State private var renaming: String?  // the speaker name to change everywhere
     @State private var mac: MacState = .checking
     @State private var recent: [SessionItem] = []
+    @State private var showSettings = false
     #if DEBUG
     @State private var demoSession: DemoSession?
     #endif
@@ -59,7 +60,7 @@ struct LiveView: View {
             demoSession = (note.object as? Int).map { DemoSession(id: $0) }
         }
         .sheet(item: $demoSession) { session in
-            NavigationStack { SessionDetailView(sessionId: session.id) }
+            NavigationStack { MeetingView(sessionId: session.id) }
         }
         #endif
         .alert("Who said this?", isPresented: namingShown) {
@@ -118,7 +119,7 @@ struct LiveView: View {
             } else if let id = model.lastSessionId {
                 Section {
                     NavigationLink {
-                        SessionDetailView(sessionId: id)
+                        MeetingView(sessionId: id)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Label("Meeting saved", systemImage: "checkmark.circle.fill")
@@ -137,7 +138,7 @@ struct LiveView: View {
                 Section("Recent") {
                     ForEach(recent.prefix(3)) { session in
                         NavigationLink {
-                            SessionDetailView(sessionId: session.id)
+                            MeetingView(sessionId: session.id)
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(session.displayTitle)
@@ -163,6 +164,14 @@ struct LiveView: View {
         .listStyle(.insetGrouped)
         .refreshable { await refresh() }
         .navigationTitle("Listen")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Settings", systemImage: "gearshape") { showSettings = true }
+            }
+        }
+        .sheet(isPresented: $showSettings, onDismiss: { Task { await refresh() } }) {
+            SettingsView()
+        }
         .safeAreaInset(edge: .bottom) {
             RecordButton(starting: model.phase == .starting) {
                 let count = speakersCount == 0 ? nil : speakersCount

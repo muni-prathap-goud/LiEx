@@ -1,6 +1,6 @@
 import Foundation
 
-/// One row in History (GET /sessions).
+/// One meeting in the Meetings list (GET /sessions).
 struct SessionItem: Identifiable, Decodable {
     let id: Int
     let title: String?
@@ -8,16 +8,38 @@ struct SessionItem: Identifiable, Decodable {
     let endedAt: Date?
     let lineCount: Int
     let starredCount: Int
+    /// The next three are missing from an older Mac server, so they can be nil.
+    let speakerCount: Int?
+    /// The first point of the summary. nil: no summary yet.
+    let gist: String?
+    /// How many to-dos the summary has. nil: no summary yet.
+    let todoCount: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, title
+        case id, title, gist
         case startedAt = "started_at"
         case endedAt = "ended_at"
         case lineCount = "line_count"
         case starredCount = "starred_count"
+        case speakerCount = "speaker_count"
+        case todoCount = "todo_count"
     }
 
-    var displayTitle: String { title ?? "Session \(id)" }
+    var displayTitle: String { meetingTitle(title, startedAt: startedAt) }
+    var minutes: Int? { meetingMinutes(from: startedAt, to: endedAt) }
+}
+
+/// The title to show. Until the Mac writes real titles, the app's own default title
+/// ("iPhone Dec 9, 2026 at 11:56 AM") becomes "Meeting at 11:56 AM".
+func meetingTitle(_ title: String?, startedAt: Date) -> String {
+    if let title, !title.isEmpty, !title.hasPrefix("iPhone ") { return title }
+    return "Meeting at " + startedAt.formatted(date: .omitted, time: .shortened)
+}
+
+/// How long a meeting took, in whole minutes (at least 1). nil: not ended.
+func meetingMinutes(from start: Date, to end: Date?) -> Int? {
+    guard let end else { return nil }
+    return max(1, Int((end.timeIntervalSince(start) / 60).rounded()))
 }
 
 /// One session with everything in it (GET /sessions/{id}).
@@ -25,6 +47,7 @@ struct SessionDetail: Decodable {
     let id: Int
     let title: String?
     let startedAt: Date
+    let endedAt: Date?
     let summary: String?
     /// "none", "working", "done" or "failed".
     let summaryStatus: String
@@ -35,11 +58,12 @@ struct SessionDetail: Decodable {
     enum CodingKeys: String, CodingKey {
         case id, title, summary, lines, words
         case startedAt = "started_at"
+        case endedAt = "ended_at"
         case summaryStatus = "summary_status"
         case summaryError = "summary_error"
     }
 
-    var displayTitle: String { title ?? "Session \(id)" }
+    var displayTitle: String { meetingTitle(title, startedAt: startedAt) }
 }
 
 /// A saved word or phrase.

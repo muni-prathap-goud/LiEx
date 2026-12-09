@@ -169,7 +169,7 @@ CREATE TABLE words (
 |---|---|---|
 | `POST` | `/sessions` | Start a session → `{id}` |
 | `POST` | `/sessions/{id}/stop` | End session. Answers at once; the chunked summary and words are made in the background. Safe to call again (tries again after a failure). |
-| `GET` | `/sessions` | List sessions (newest first) |
+| `GET` | `/sessions` | List sessions (newest first), with `line_count`, `starred_count`, `speaker_count`, and from the saved summary `gist` (first point of the first topic) and `todo_count` (both null before the summary). No new LLM call. For the Meetings tab. |
 | `GET` | `/sessions/{id}` | Session with lines, summary, words, and `summary_status` (`none`, `working`, `done`, `failed`) + `summary_error` |
 | `POST` | `/explain` | Body `{line_id}` or `{text}` → simple explanation (saved if `line_id`, returned from cache if already exists) |
 | `POST` | `/explain/stream` | Same body as `/explain`. The answer comes in pieces while Ollama writes it (NDJSON: `{"type":"text","text":"…"}` many times, then `{"type":"done","line_id":…,"cached":…}`, or `{"type":"error","message":"…"}`). First words in under 1 s. Only full answers are saved. |
