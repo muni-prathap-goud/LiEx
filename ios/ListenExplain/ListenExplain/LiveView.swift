@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// The Listen tab. Before you start: the Mac's state, recent meetings, how many people,
+/// and a big red record button. While recording: the words as a document, and a
+/// floating panel with the timer and Stop. The tab bar hides while you record.
 struct LiveView: View {
     @Environment(LiveModel.self) private var model
     @AppStorage(SettingsKey.serverURL) private var serverURL = DefaultSettings.serverURL
@@ -7,75 +10,39 @@ struct LiveView: View {
     @AppStorage(SettingsKey.speakersCount) private var speakersCount = DefaultSettings.speakersCount
 
     @State private var explaining: ExplainItem?
+    @State private var explainingTurn: TurnItem?
     @State private var naming: Bubble?
-    @State private var picking: Bubble?  // a bubble with many parts: pick one
-    @State private var explainNext: ExplainItem?
     @State private var newName = ""
     @State private var renaming: String?  // the speaker name to change everywhere
+    @State private var mac: MacState = .checking
+    @State private var recent: [SessionItem] = []
     #if DEBUG
     @State private var demoSession: DemoSession?
     #endif
 
+    private var recording: Bool { model.phase != .idle }
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if model.phase == .listening || model.phase == .stopping {
-                    RecordingBar(
-                        recording: model.phase == .listening,
-                        startedAt: model.startedAt,
-                        notice: model.notice
-                    )
+            Group {
+                if recording {
+                    recordingScreen
+                } else {
+                    readyScreen
                 }
-
-                if model.phase == .idle, let open = model.unfinished {
-                    ResumeCard(
-                        session: open,
-                        onContinue: { Task { await model.resume() } },
-                        onEnd: { model.forgetUnfinished() }
-                    )
-                } else if model.phase == .idle, let id = model.lastSessionId {
-                    SavedCard(sessionId: id)
-                }
-
-                LinesList(
-                    bubbles: model.bubbles,
-                    isListening: model.phase == .listening,
-                    names: nameChoices,
-                    onTap: { bubble in
-                        // One part: explain it. More: pick a part first.
-                        if bubble.parts.count == 1 {
-                            explaining = ExplainItem(bubble.parts[0])
-                        } else {
-                            picking = bubble
-                        }
-                    },
-                    onStar: { bubble in Task { await model.toggleStar(bubble: bubble) } },
-                    onName: { name, bubble in Task { await model.setSpeaker(name, for: bubble) } },
-                    onNewName: { bubble in
-                        newName = ""
-                        naming = bubble
-                    },
-                    onRename: { speaker in
-                        newName = ""
-                        renaming = speaker
-                    }
-                )
-
-                if let errorText = model.errorText {
-                    Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                        .padding(.horizontal)
-                        .padding(.top, 8)
-                }
-
-                bottomButton
-                    .padding()
             }
-            .navigationTitle("Live")
+            .safeAreaInset(edge: .top) {
+                if let errorText = model.errorText {
+                    ErrorBanner(text: errorText) { model.errorText = nil }
+                }
+            }
+            .toolbar(recording ? .hidden : .visible, for: .tabBar)
         }
         .sheet(item: $explaining) { item in
             ExplainSheet(item: item)
+        }
+        .sheet(item: $explainingTurn) { item in
+            ExplainTurnSheet(item: item)
         }
         #if DEBUG
         .onReceive(NotificationCenter.default.publisher(for: DemoMode.explain)) { note in
@@ -91,15 +58,6 @@ struct LiveView: View {
             NavigationStack { SessionDetailView(sessionId: session.id) }
         }
         #endif
-        .sheet(item: $picking, onDismiss: {
-            // Open Explain only after the pick sheet is gone (one sheet at a time).
-            if let item = explainNext {
-                explainNext = nil
-                explaining = item
-            }
-        }) { bubble in
-            PartsSheet(parts: bubble.parts, onExplain: { explainNext = ExplainItem($0) })
-        }
         .alert("Who said this?", isPresented: namingShown) {
             TextField("Name", text: $newName)
             Button("Save") {
@@ -123,10 +81,192 @@ struct LiveView: View {
         .onChange(of: model.phase) { _, phase in
             // Keep the screen on while listening, if the setting is on.
             UIApplication.shared.isIdleTimerDisabled = keepScreenOn && phase != .idle
+            if phase == .idle { Task { await refresh() } }
+        }
+        .task { await refresh() }
+    }
+
+    // MARK: - Before you start
+
+    private var readyScreen: some View {
+        List {
+            Section {
+                MacStatusRow(state: mac)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 4, trailing: 4))
+            }
+
+            if let open = model.unfinished {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("A meeting was still open").font(.headline)
+                        Text(
+                            "Started \(open.startedAt.formatted(date: .omitted, time: .shortened))"
+                                + " · \(open.lines.count) lines, saved on the Mac."
+                        )
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                    Button("Continue Listening") { Task { await model.resume() } }
+                    Button("End It", role: .destructive) { model.forgetUnfinished() }
+                }
+            } else if let id = model.lastSessionId {
+                Section {
+                    NavigationLink {
+                        SessionDetailView(sessionId: id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Meeting saved", systemImage: "checkmark.circle.fill")
+                                .font(.headline)
+                                .foregroundStyle(.green)
+                            Text("The Mac is writing the summary and the words.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
+            if !recent.isEmpty {
+                Section("Recent") {
+                    ForEach(recent.prefix(3)) { session in
+                        NavigationLink {
+                            SessionDetailView(sessionId: session.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(session.displayTitle)
+                                    .lineLimit(1)
+                                Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 1)
+                        }
+                    }
+                }
+            }
+
+            Section {
+                Stepper(value: $speakersCount, in: 0...8) {
+                    Text(peopleText)
+                }
+            } footer: {
+                Text("How many people talk. The app never finds more voices than this.")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .refreshable { await refresh() }
+        .navigationTitle("Listen")
+        .safeAreaInset(edge: .bottom) {
+            RecordButton(starting: model.phase == .starting) {
+                let count = speakersCount == 0 ? nil : speakersCount
+                Task { await model.start(serverURL: serverURL, speakers: count) }
+            }
+            .disabled(model.unfinished != nil)
+            .padding(.bottom, 12)
         }
     }
 
-    /// Names to offer in the long-press menu: "Me" first, then names used in this session.
+    private var peopleText: String {
+        switch speakersCount {
+        case 0: "People: not sure"
+        case 1: "1 person"
+        default: "\(speakersCount) people"
+        }
+    }
+
+    /// Check the Mac and load the newest meetings. Runs when the screen opens
+    /// and after each Stop.
+    private func refresh() async {
+        guard model.phase == .idle else { return }
+        do {
+            let api = try APIClient(serverURL: serverURL)
+            async let health = api.health()
+            async let sessions = api.sessions()
+            mac = (try await health).isOK ? .ready : .problem
+            recent = (try? await sessions) ?? recent
+        } catch APIError.badAddress {
+            mac = .noAddress
+        } catch {
+            mac = .offline
+        }
+    }
+
+    // MARK: - While recording
+
+    private var recordingScreen: some View {
+        Transcript(
+            bubbles: model.bubbles,
+            listening: model.phase == .listening,
+            names: model.speakerNames,
+            onExplain: { part, bubble in explaining = ExplainItem(part, speaker: bubble.speaker) },
+            onStar: { bubble in Task { await model.toggleStar(bubble: bubble) } }
+        ) { bubble in
+            speakerMenu(for: bubble)
+        }
+        .safeAreaInset(edge: .bottom) {
+            RecordingPanel(
+                phase: model.phase,
+                startedAt: model.startedAt,
+                notice: model.notice,
+                onStop: { model.stop() }
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text("Meeting").font(.headline)
+                    Text(speakersCount == 0 ? "People: not sure" : peopleText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    /// The menu on a speaker's name: explain the whole turn, or say who it is.
+    @ViewBuilder
+    private func speakerMenu(for bubble: Bubble) -> some View {
+        let name = bubble.speaker ?? "Someone"
+        Button("Explain Everything \(name) Said", systemImage: "text.quote") {
+            explainingTurn = TurnItem(bubble)
+        }
+        if !bubble.lineIds.isEmpty {
+            Section("Who said this?") {
+                ForEach(nameChoices, id: \.self) { choice in
+                    Button {
+                        Task { await model.setSpeaker(choice, for: bubble) }
+                    } label: {
+                        if bubble.speaker == choice {
+                            Label(choice, systemImage: "checkmark")
+                        } else {
+                            Text(choice)
+                        }
+                    }
+                }
+                Button("New Name…", systemImage: "person.badge.plus") {
+                    newName = ""
+                    naming = bubble
+                }
+            }
+            if let speaker = bubble.speaker {
+                Button("Rename “\(speaker)” Everywhere…", systemImage: "person.2") {
+                    newName = ""
+                    renaming = speaker
+                }
+                Button("Remove Name", systemImage: "person.slash", role: .destructive) {
+                    Task { await model.setSpeaker(nil, for: bubble) }
+                }
+            }
+        }
+    }
+
+    /// Names to offer: "Me" first, then names used in this session.
     private var nameChoices: [String] {
         ["Me"] + model.speakerNames.filter { $0 != "Me" }
     }
@@ -138,226 +278,193 @@ struct LiveView: View {
     private var renamingShown: Binding<Bool> {
         Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
     }
-
-    @ViewBuilder
-    private var bottomButton: some View {
-        switch model.phase {
-        case .idle:
-            HStack(spacing: 10) {
-                // How many people talk. The app never finds more speakers than this.
-                Menu {
-                    Picker("People talking", selection: $speakersCount) {
-                        Text("Not sure").tag(0)
-                        ForEach(1...8, id: \.self) { n in
-                            Text(n == 1 ? "1 person" : "\(n) people").tag(n)
-                        }
-                    }
-                } label: {
-                    Label(
-                        speakersCount == 0 ? "People?" : "\(speakersCount)",
-                        systemImage: "person.2"
-                    )
-                    .frame(minHeight: 34)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .accessibilityLabel("How many people talk")
-
-                Button {
-                    let count = speakersCount == 0 ? nil : speakersCount
-                    Task { await model.start(serverURL: serverURL, speakers: count) }
-                } label: {
-                    Label("Listen", systemImage: "mic.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-            }
-        case .starting:
-            ProgressView("Starting…")
-                .frame(maxWidth: .infinity, minHeight: 50)
-        case .listening:
-            Button(role: .destructive) {
-                model.stop()
-            } label: {
-                Label("Stop", systemImage: "stop.fill")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
-            .controlSize(.large)
-        case .stopping:
-            ProgressView("Saving…")
-                .frame(maxWidth: .infinity, minHeight: 50)
-        }
-    }
 }
 
-/// Shown when a session did not end with Stop. You choose; the app never starts the mic alone.
-private struct ResumeCard: View {
-    let session: OpenSession
-    let onContinue: () -> Void
-    let onEnd: () -> Void
+/// Is the Mac ready? Shown as one quiet line under the title.
+enum MacState {
+    case checking, ready, problem, offline, noAddress
+}
+
+private struct MacStatusRow: View {
+    let state: MacState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("A session was still open", systemImage: "exclamationmark.circle.fill")
-                .font(.headline)
-            Text(
-                "Started \(session.startedAt.formatted(date: .omitted, time: .shortened))"
-                    + " · \(session.lines.count) lines. The lines are saved on the Mac."
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            HStack {
-                Button(action: onContinue) {
-                    Label("Continue listening", systemImage: "mic.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                Button("End it", role: .destructive, action: onEnd)
-                    .buttonStyle(.bordered)
+        HStack(spacing: 8) {
+            if state == .checking {
+                ProgressView().controlSize(.mini)
+            } else {
+                Circle()
+                    .fill(color)
+                    .frame(width: 8, height: 8)
             }
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
-        .padding()
+    }
+
+    private var color: Color {
+        switch state {
+        case .ready: .green
+        case .problem: .orange
+        default: .red
+        }
+    }
+
+    private var text: String {
+        switch state {
+        case .checking: "Checking the Mac…"
+        case .ready: "The Mac is ready"
+        case .problem: "The Mac has a problem. See Settings."
+        case .offline: "Can't reach the Mac. Is Tailscale on?"
+        case .noAddress: "Add the Mac's address in Settings."
+        }
     }
 }
 
-/// Shown after Stop. The Mac makes the summary in the background.
-private struct SavedCard: View {
-    let sessionId: Int
+/// The big red button, like Voice Memos.
+private struct RecordButton: View {
+    let starting: Bool
+    let action: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.title2)
-                .foregroundStyle(.green)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Session saved").font(.headline)
-                Text("The Mac is making the summary and the words.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .strokeBorder(Color.secondary.opacity(0.35), lineWidth: 4)
+                    .frame(width: 78, height: 78)
+                if starting {
+                    ProgressView()
+                } else {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 62, height: 62)
+                }
             }
-            Spacer(minLength: 0)
-            NavigationLink("See summary") {
-                SessionDetailView(sessionId: sessionId)
-            }
-            .buttonStyle(.bordered)
+            .contentShape(Circle())
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-        .padding()
+        .buttonStyle(.plain)
+        .accessibilityLabel("Listen")
+        .accessibilityHint("Starts recording the meeting.")
     }
 }
 
-/// The red bar at the top. It is always there while the mic is on.
-private struct RecordingBar: View {
-    let recording: Bool
+/// The floating panel while recording: red dot, timer, notes, and Stop.
+/// It is always there while the mic is on, so you always know you are recording.
+private struct RecordingPanel: View {
+    let phase: LiveModel.Phase
     let startedAt: Date?
     let notice: String?
+    let onStop: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                if recording {
-                    Image(systemName: "record.circle.fill")
-                        .symbolEffect(.pulse)
-                    Text("Recording").bold()
-                } else {
-                    Image(systemName: "stop.circle.fill")
-                    Text("Stopped").bold()
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(phase == .listening ? Color.red : Color.secondary)
+                        .frame(width: 8, height: 8)
+                    Text(status)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(phase == .listening ? Color.red : Color.secondary)
                 }
-                Spacer()
                 if let startedAt {
                     // Update the clock once a second.
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         Text(clock(context.date.timeIntervalSince(startedAt)))
+                            .font(.system(size: 34, weight: .light))
                             .monospacedDigit()
                     }
                 }
+                if let notice {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-            if let notice {
-                Text(notice).font(.footnote)
+            Spacer(minLength: 0)
+            if phase == .listening {
+                Button(action: onStop) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 58, height: 58)
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(Color.white)
+                            .frame(width: 20, height: 20)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop")
+            } else {
+                ProgressView()
+                    .frame(width: 58, height: 58)
             }
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .background(recording ? Color.red : Color.gray)
+        .padding(.leading, 22)
+        .padding(.trailing, 14)
+        .padding(.vertical, 12)
+        .glassPanel(cornerRadius: 32)
+    }
+
+    private var status: String {
+        switch phase {
+        case .listening: "Recording"
+        case .starting: "Starting…"
+        case .stopping: "Saving…"
+        case .idle: "Stopped"
+        }
     }
 }
 
-private struct LinesList: View {
+/// The words of the meeting as a document: the speaker's name, then what they said.
+/// Tap a sentence to explain it. Tap a name for the speaker menu.
+private struct Transcript<MenuItems: View>: View {
     let bubbles: [Bubble]
-    let isListening: Bool
+    let listening: Bool
     let names: [String]
-    let onTap: (Bubble) -> Void
+    let onExplain: (BubblePart, Bubble) -> Void
     let onStar: (Bubble) -> Void
-    let onName: (String?, Bubble) -> Void
-    let onNewName: (Bubble) -> Void
-    let onRename: (String) -> Void
+    @ViewBuilder let menuItems: (Bubble) -> MenuItems
 
     var body: some View {
         if bubbles.isEmpty {
             ContentUnavailableView(
-                isListening ? "Listening…" : "No lines yet",
-                systemImage: isListening ? "waveform" : "mic",
-                description: Text(
-                    isListening ? "The words show here as people talk." : "Tap Listen and start talking."
-                )
+                listening ? "Listening…" : "Getting ready…",
+                systemImage: "waveform",
+                description: Text("The words show here as people talk.")
             )
         } else {
             ScrollViewReader { proxy in
-                List(bubbles) { bubble in
-                    TurnBubble(bubble: bubble, onStar: { onStar(bubble) })
-                        .contentShape(Rectangle())
-                        .onTapGesture { onTap(bubble) }
-                        .contextMenu { nameMenu(for: bubble) }
-                        .listRowSeparator(.hidden)
-                        .id(bubble.id)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 22) {
+                        ForEach(bubbles) { bubble in
+                            TurnBlock(
+                                bubble: bubble,
+                                color: bubble.speaker.map { speakerColor($0, order: names) } ?? .secondary,
+                                onExplain: { part in onExplain(part, bubble) },
+                                onStar: { onStar(bubble) }
+                            ) {
+                                menuItems(bubble)
+                            }
+                            .id(bubble.id)
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 16)
                 }
-                .listStyle(.plain)
-                // Show the newest words: the end of the last bubble.
+                // Show the newest words: the end of the last turn.
                 .onChange(of: bubbles.last?.text) {
-                    if let last = bubbles.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                    if let last = bubbles.last {
+                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
                 }
             }
         }
     }
 }
 
-extension LinesList {
-    /// The long-press menu: pick who said this bubble.
-    @ViewBuilder
-    func nameMenu(for bubble: Bubble) -> some View {
-        Section("Who said this?") {
-            ForEach(names, id: \.self) { name in
-                Button {
-                    onName(name, bubble)
-                } label: {
-                    if bubble.speaker == name {
-                        Label(name, systemImage: "checkmark")
-                    } else {
-                        Text(name)
-                    }
-                }
-            }
-            Button("New name…", systemImage: "person.badge.plus") { onNewName(bubble) }
-            if let speaker = bubble.speaker {
-                Button("Rename “\(speaker)” everywhere…", systemImage: "person.2") {
-                    onRename(speaker)
-                }
-                Button("Remove name", systemImage: "person.slash", role: .destructive) {
-                    onName(nil, bubble)
-                }
-            }
-        }
-    }
-}
+// MARK: - Lines (History's starred list)
 
 /// One line: time, text, and a star button. Also used in History.
 /// Lines of the same speaker in a row form one block: the name shows only on the
@@ -385,7 +492,7 @@ struct LineRow: View {
             Spacer(minLength: 0)
             Button(action: onStar) {
                 Image(systemName: line.starred ? "star.fill" : "star")
-                    .foregroundStyle(line.starred ? Color.yellow : Color.secondary)
+                    .foregroundStyle(line.starred ? Color.indigo : Color.secondary)
                     .imageScale(.large)
             }
             .buttonStyle(.borderless)
@@ -564,114 +671,82 @@ func makeBubbles(
     return bubbles
 }
 
-/// One bubble: the speaker name and time on top, then all the words as one paragraph.
-/// Starred lines show in bold.
-struct TurnBubble: View {
+/// One turn, as a paragraph in a document: the speaker's name (a menu) and the time,
+/// then all the words. Each sentence is a link: tap it to explain that sentence.
+/// Starred sentences have a soft highlight. Also used in History.
+struct TurnBlock<MenuItems: View>: View {
     let bubble: Bubble
+    let color: Color
+    let onExplain: (BubblePart) -> Void
     let onStar: () -> Void
+    @ViewBuilder let menuItems: () -> MenuItems
 
     var body: some View {
-        let color = bubble.speaker.map(speakerColor) ?? .secondary
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(bubble.speaker ?? "Someone")
-                    .font(.caption)
-                    .bold()
-                    .foregroundStyle(color)
-                Spacer()
-                Text(clock(bubble.start))
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                paragraph
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 0) {
+                Menu {
+                    menuItems()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(bubble.speaker ?? "Someone")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(color)
+                        Text("· \(clock(bubble.start))")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .font(.footnote)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("\(bubble.speaker ?? "Someone"), at \(clock(bubble.start))")
+                .accessibilityHint("Explain everything they said, or change the name.")
+
+                Spacer(minLength: 8)
+
                 Button(action: onStar) {
                     Image(systemName: bubble.starred ? "star.fill" : "star")
-                        .foregroundStyle(bubble.starred ? Color.yellow : Color.secondary)
-                        .imageScale(.large)
+                        .font(.footnote)
+                        .foregroundStyle(bubble.starred ? Color.indigo : Color.secondary.opacity(0.6))
+                        .frame(width: 36, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(bubble.starred ? "Remove star" : "Star this")
             }
-            .padding(12)
-            .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
-        }
-        .padding(.vertical, 4)
-    }
 
-    private var paragraph: Text {
-        bubble.parts.enumerated().reduce(Text("")) { text, item in
-            let (i, part) = item
-            let piece = Text((i > 0 ? " " : "") + part.text)
-            return text + (part.bold ? piece.bold() : piece)
-        }
-    }
-}
-
-/// Opens when you tap a bubble with many parts. Pick the part to explain.
-struct PartsSheet: View {
-    let parts: [BubblePart]
-    let onExplain: (BubblePart) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List(parts) { part in
-                Text(part.text)
-                    .bold(part.bold)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        dismiss()
-                        onExplain(part)
+            Text(paragraph)
+                .tint(Color.primary)
+                .environment(\.openURL, OpenURLAction { url in
+                    if let index = Int(url.host() ?? ""), bubble.parts.indices.contains(index) {
+                        onExplain(bubble.parts[index])
                     }
-            }
-            .listStyle(.plain)
-            .navigationTitle("Tap a sentence to explain")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                Button("Done") { dismiss() }
-            }
+                    return .handled
+                })
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityHint("Tap a sentence to explain it.")
         }
-        .presentationDetents([.medium, .large])
     }
-}
 
-/// Opens when you tap a turn with more than one sentence. Pick a sentence to explain.
-struct TurnSheet: View {
-    let lines: [LiveLine]
-    let onExplain: (LiveLine) -> Void
-    let onStar: (LiveLine) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List(lines) { line in
-                LineRow(line: line, startsBlock: false, onStar: { onStar(line) })
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        dismiss()
-                        onExplain(line)
-                    }
+    /// All the sentences as one paragraph. Each one links to "explain://<its number>".
+    private var paragraph: AttributedString {
+        var result = AttributedString()
+        for (index, part) in bubble.parts.enumerated() {
+            if index > 0 { result += AttributedString(" ") }
+            var piece = AttributedString(part.text)
+            piece.link = URL(string: "explain://\(index)")
+            piece[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = .primary
+            if part.bold {
+                piece[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] =
+                    Color.indigo.opacity(0.16)
             }
-            .listStyle(.plain)
-            .navigationTitle("Tap a sentence to explain")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                Button("Done") { dismiss() }
-            }
+            result += piece
         }
-        .presentationDetents([.medium, .large])
+        return result
     }
-}
-
-/// The same color for the same name, every time.
-func speakerColor(_ name: String) -> Color {
-    let colors: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .brown, .indigo]
-    let sum = name.unicodeScalars.reduce(0) { $0 + Int($1.value) }
-    return colors[sum % colors.count]
 }
 
 /// Seconds → "m:ss", or "h:mm:ss" for long meetings.

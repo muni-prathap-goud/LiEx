@@ -63,7 +63,7 @@ private struct SessionRow: View {
                 Text("\(session.lineCount) lines")
                 if session.starredCount > 0 {
                     Label("\(session.starredCount)", systemImage: "star.fill")
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(.indigo)
                 }
             }
             .font(.caption)
@@ -85,8 +85,7 @@ struct SessionDetailView: View {
     @State private var explaining: LiveLine?
     @State private var exportFile: URL?
     @State private var renaming: String?  // the speaker name to change everywhere
-    @State private var picking: Turn?  // a turn with many sentences: pick one
-    @State private var explainNext: LiveLine?
+    @State private var explainingTurn: TurnItem?
     @State private var newName = ""
 
     var body: some View {
@@ -112,14 +111,29 @@ struct SessionDetailView: View {
                     if lines.isEmpty {
                         Text("No lines in this session.").foregroundStyle(.secondary)
                     }
+                    let names = speakerOrder
                     ForEach(makeTurns(lines)) { turn in
-                        TurnBubble(bubble: turn.bubble, onStar: { Task { await toggleStar(turn: turn) } })
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                if turn.lines.count == 1 { explaining = turn.lines[0] } else { picking = turn }
+                        let bubble = turn.bubble
+                        TurnBlock(
+                            bubble: bubble,
+                            color: bubble.speaker.map { speakerColor($0, order: names) } ?? .secondary,
+                            onExplain: { part in
+                                if let line = lines.first(where: { $0.id == part.lineId }) {
+                                    explaining = line
+                                }
+                            },
+                            onStar: { Task { await toggleStar(turn: turn) } }
+                        ) {
+                            Button(
+                                "Explain Everything \(bubble.speaker ?? "Someone") Said",
+                                systemImage: "text.quote"
+                            ) {
+                                explainingTurn = TurnItem(bubble)
                             }
-                            .contextMenu { renameMenu(turn.speaker) }
-                            .listRowSeparator(.hidden)
+                            renameMenu(turn.speaker)
+                        }
+                        .listRowSeparator(.hidden)
+                        .padding(.vertical, 4)
                     }
                 }
 
@@ -157,18 +171,8 @@ struct SessionDetailView: View {
         .sheet(item: $explaining) { line in
             ExplainSheet(line: line)
         }
-        .sheet(item: $picking, onDismiss: {
-            if let line = explainNext {
-                explainNext = nil
-                explaining = line
-            }
-        }) { turn in
-            let ids = Set(turn.lines.map(\.id))
-            TurnSheet(
-                lines: lines.filter { ids.contains($0.id) },
-                onExplain: { explainNext = $0 },
-                onStar: { line in Task { await toggleStar(line.id) } }
-            )
+        .sheet(item: $explainingTurn) { item in
+            ExplainTurnSheet(item: item)
         }
         .alert("New name for “\(renaming ?? "")”", isPresented: renamingShown) {
             TextField("Name", text: $newName)
@@ -244,11 +248,20 @@ struct SessionDetailView: View {
     @ViewBuilder
     private func renameMenu(_ speaker: String?) -> some View {
         if let speaker {
-            Button("Rename “\(speaker)” everywhere…", systemImage: "person.2") {
+            Button("Rename “\(speaker)” Everywhere…", systemImage: "person.2") {
                 newName = ""
                 renaming = speaker
             }
         }
+    }
+
+    /// The speakers in the order they first spoke. Gives each one a different color.
+    private var speakerOrder: [String] {
+        var names: [String] = []
+        for line in lines {
+            if let name = line.speaker, !names.contains(name) { names.append(name) }
+        }
+        return names
     }
 
     /// Star a whole turn. If any line of it has a star, all stars are removed instead.

@@ -143,11 +143,29 @@ struct APIClient {
         lineId: Int?, text: String, more: Bool, onText: (String) -> Void
     ) async throws -> Bool {
         let path = more ? "explain_more/stream" : "explain/stream"
+        let body: [String: Any] = lineId.map { ["line_id": $0] } ?? ["text": text]
+        return try await streamAnswer(path: path, body: body, onText: onText)
+    }
+
+    /// Explain everything one person said in a row (POST /explain/turn/stream).
+    /// Sends the Mac line ids if there are any, else the phone's own text.
+    func explainTurnStream(
+        lineIds: [Int], text: String, speaker: String?, onText: (String) -> Void
+    ) async throws {
+        var body: [String: Any] = lineIds.isEmpty ? ["text": text] : ["line_ids": lineIds]
+        if let speaker { body["speaker"] = speaker }
+        _ = try await streamAnswer(path: "explain/turn/stream", body: body, onText: onText)
+    }
+
+    /// POST a JSON body and read an answer that comes in pieces (NDJSON).
+    /// Returns true if the Mac sent a saved answer.
+    private func streamAnswer(
+        path: String, body: [String: Any], onText: (String) -> Void
+    ) async throws -> Bool {
         var request = URLRequest(url: baseURL.appending(path: path))
         request.httpMethod = "POST"
         request.timeoutInterval = 120  // a cold model can take a few seconds to start
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = lineId.map { ["line_id": $0] } ?? ["text": text]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let bytes: URLSession.AsyncBytes
