@@ -283,7 +283,7 @@ def chunk_to_sentences(chunk: Chunk, context: str | None = None) -> list[Sentenc
     ]
     # A word belongs to the look-back if most of it is before keep_from_sec.
     kept = [w for w in words if (w.start + w.end) / 2 >= chunk.keep_from_sec]
-    sentences = stt.round_times(split_words(kept))
+    sentences = stt.clean_sentences(split_words(kept))
 
     chunk_sec = chunk.start_sec + chunk.audio.size / SAMPLE_RATE - chunk.keep_from_sec
     if is_made_up(sentences, chunk_sec):
@@ -389,7 +389,7 @@ class LiveTranscriber:
         ]
         # Safety: never send words again that are part of a line we already sent.
         kept = [w for w in words if (w.start + w.end) / 2 >= self._sent_until_sec]
-        return stt.round_times(split_words(kept))
+        return stt.clean_sentences(split_words(kept))
 
     def _send_held_if_quiet(self) -> list[Sentence]:
         """Send the held line if no one has talked for a while."""

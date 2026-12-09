@@ -14,6 +14,7 @@ Mac, so the server never asks the internet about the models.
 """
 
 import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -238,9 +239,53 @@ def round_times(sentences: list[Sentence]) -> list[Sentence]:
     return [Sentence(s.text, round(s.start, 2), round(s.end, 2)) for s in sentences]
 
 
+# ---------- Fix known spelling mistakes ----------
+# The speech model makes the same mistakes again and again ("Pria" for "Priya").
+# WORD_FIXES in .env lists them: "Pria=Priya, Ack me=Acme".
+# A fix matches whole words only, in any case: "pria." -> "Priya.", "Vedas" stays.
+
+
+def parse_word_fixes(text: str) -> list[tuple[str, str]]:
+    """ "Pria=Priya, Ack me=Acme" -> [("Pria", "Priya"), ("Ack me", "Acme")].
+
+    Items without "=" or with an empty side are skipped.
+    """
+    fixes = []
+    for item in text.split(","):
+        wrong, sep, right = item.partition("=")
+        wrong, right = " ".join(wrong.split()), right.strip()
+        if sep and wrong and right:
+            fixes.append((wrong, right))
+    return fixes
+
+
+def _fix_pattern(wrong: str) -> re.Pattern:
+    """Whole words only. Any space between the words of a phrase counts."""
+    words = r"\s+".join(re.escape(w) for w in wrong.split())
+    return re.compile(rf"(?<!\w){words}(?!\w)", re.IGNORECASE)
+
+
+def fix_words(text: str, fixes: list[tuple[str, str]] | None = None) -> str:
+    """Correct the known mistakes in one line of text (from WORD_FIXES)."""
+    if fixes is None:
+        fixes = parse_word_fixes(settings.word_fixes)
+    for wrong, right in fixes:
+        text = _fix_pattern(wrong).sub(lambda _: right, text)
+    return text
+
+
+def clean_sentences(sentences: list[Sentence]) -> list[Sentence]:
+    """The last step for every new line: round the times and fix known mistakes."""
+    fixes = parse_word_fixes(settings.word_fixes)
+    return [
+        Sentence(fix_words(s.text, fixes), s.start, s.end)
+        for s in round_times(sentences)
+    ]
+
+
 def transcribe_audio(audio: np.ndarray) -> list[Sentence]:
     """Turn 16 kHz mono samples into sentences with times (in seconds)."""
-    return round_times(split_words(transcribe_words(audio)))
+    return clean_sentences(split_words(transcribe_words(audio)))
 
 
 def transcribe_file(path: str | Path) -> list[Sentence]:

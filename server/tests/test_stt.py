@@ -103,3 +103,30 @@ def test_engine_name_follows_the_setting(monkeypatch):
     assert stt.engine_name().startswith("whisper (")
     monkeypatch.setattr(stt, "settings", replace(stt.settings, stt_engine="parakeet"))
     assert stt.engine_name().startswith("parakeet (")
+
+
+# ---------- Spelling fixes (WORD_FIXES) ----------
+
+
+def test_parse_word_fixes_reads_the_list():
+    fixes = stt.parse_word_fixes(" Pria=Priya, Ack  me = Acme,bad, =x, y= ")
+    assert fixes == [("Pria", "Priya"), ("Ack me", "Acme")]
+
+
+def test_fix_words_matches_whole_words_in_any_case():
+    fixes = [("Pria", "Priya"), ("Ack me", "Acme")]
+    assert stt.fix_words("We use pria.", fixes) == "We use Priya."
+    assert stt.fix_words("Ask ack  me today.", fixes) == "Ask Acme today."
+    # Not inside other words
+    assert stt.fix_words("The Prias and Priam.", fixes) == "The Prias and Priam."
+    assert stt.fix_words("Nothing to fix.", fixes) == "Nothing to fix."
+
+
+def test_fix_words_keeps_special_characters_in_the_fix():
+    assert stt.fix_words("call acme", [("acme", r"Acme\1")]) == r"call Acme\1"
+
+
+def test_clean_sentences_rounds_and_fixes(monkeypatch):
+    monkeypatch.setattr(stt, "settings", replace(stt.settings, word_fixes="Pria=Priya"))
+    out = stt.clean_sentences([stt.Sentence("Ask Pria now.", 1.23456, 2.0)])
+    assert out == [stt.Sentence("Ask Priya now.", 1.23, 2.0)]
