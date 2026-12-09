@@ -9,7 +9,7 @@ import logging
 import shutil
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
@@ -100,6 +100,35 @@ class ExplainIn(BaseModel):
         has_text = bool(self.text and self.text.strip())
         if (self.line_id is None) == (not has_text):
             raise ValueError("Send either line_id or text, not both and not none.")
+        return self
+
+
+MAX_TURN_LINES = 200
+
+
+class ExplainTurnIn(BaseModel):
+    """Everything one person said in a row. Send ONE of these: line_ids (saved lines)
+    or text (the phone's own live words). speaker is the name to use in the answer."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"line_ids": [11, 12, 13]},
+                {"text": "We should plan for Europe now.", "speaker": "Anna"},
+            ]
+        }
+    )
+
+    line_ids: list[int] | None = Field(default=None, max_length=MAX_TURN_LINES)
+    text: str | None = Field(default=None, max_length=20_000)
+    speaker: str | None = Field(default=None, max_length=60)
+
+    @model_validator(mode="after")
+    def need_one(self) -> "ExplainTurnIn":
+        has_lines = bool(self.line_ids)
+        has_text = bool(self.text and self.text.strip())
+        if has_lines == has_text:
+            raise ValueError("Send either line_ids or text, not both and not none.")
         return self
 
 
@@ -448,14 +477,25 @@ def explain_stream(body: ExplainIn, conn: Conn, url: DbUrl) -> StreamingResponse
 
 
 def _stream_new_answer(
-    text: str, context: list[str], line_id: int | None, url: str
+    text: str,
+    context: list[str],
+    line_id: int | None,
+    url: str,
+    source: Callable[[], Iterator[str]] | None = None,
 ) -> StreamingResponse:
-    """Ask the language model and send the answer in pieces. Save it only if it is complete."""
+    """Ask the language model and send the answer in pieces. Save it only if it is complete.
+
+    source: where the pieces come from. Default: Explain for one sentence.
+    """
+    if source is None:
+
+        def source() -> Iterator[str]:
+            return llm.explain_stream(text, context)
 
     def pieces() -> Iterator[str]:
         answer = ""
         try:
-            for piece in llm.explain_stream(text, context):
+            for piece in source():
                 answer += piece
                 yield _ndjson({"type": "text", "text": piece})
         except llm.LLMError as error:
@@ -468,6 +508,42 @@ def _stream_new_answer(
         yield _ndjson({"type": "done", "line_id": line_id, "cached": False})
 
     return StreamingResponse(pieces(), media_type=NDJSON)
+
+
+@router.post("/explain/turn/stream")
+def explain_turn_stream(
+    body: ExplainTurnIn, conn: Conn, url: DbUrl
+) -> StreamingResponse:
+    """Explain everything one person said in a row (a "turn"), in pieces.
+
+    Same NDJSON as /explain/stream. The answer has three parts:
+    In short, Main point, Tricky phrases. It is not saved.
+    """
+    speaker = body.speaker
+    context: list[str] = []
+    if body.line_ids:
+        lines = []
+        for line_id in dict.fromkeys(body.line_ids):  # keeps the order, drops repeats
+            line = db.get_line(conn, line_id)
+            if line is None:
+                raise HTTPException(404, f"Line {line_id} not found.")
+            lines.append(line)
+        if len({line["session_id"] for line in lines}) > 1:
+            raise HTTPException(400, "All lines must be from the same session.")
+        lines.sort(key=lambda line: (line["start_sec"], line["id"]))
+        text = " ".join(line["text"].strip() for line in lines)
+        speaker = speaker or lines[0]["speaker"]
+        before = db.get_lines_before(
+            conn, lines[0]["id"], settings.explain_context_lines
+        )
+        context = [row["text"] for row in before]
+    else:
+        text = body.text or ""
+
+    def source() -> Iterator[str]:
+        return llm.explain_turn_stream(text, speaker, context)
+
+    return _stream_new_answer(text, context, None, url, source)
 
 
 # ---------- /explain_more ----------

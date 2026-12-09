@@ -281,6 +281,88 @@ def test_explain_stream_error_on_the_way(client, conn, monkeypatch):
     assert db.get_explanation(conn, line_id) is None  # half answers are not saved
 
 
+# ---------- /explain/turn/stream ----------
+
+
+@pytest.fixture
+def fake_turn(monkeypatch):
+    calls = []
+
+    def fake(text, speaker, context_lines, client=None):
+        calls.append((text, speaker, context_lines))
+        yield "In short:"
+        yield " plan now."
+
+    monkeypatch.setattr(llm, "explain_turn_stream", fake)
+    return calls
+
+
+def test_explain_turn_joins_lines_in_time_order(client, conn, fake_turn):
+    session_id = db.create_session(conn)
+    ids = [
+        db.add_line(conn, session_id, i, i + 1, f"Line {i}.", speaker="Anna")
+        for i in range(6)
+    ]
+
+    response = client.post("/explain/turn/stream", json={"line_ids": [ids[5], ids[4]]})
+
+    assert response.status_code == 200
+    assert read_ndjson(response) == [
+        {"type": "text", "text": "In short:"},
+        {"type": "text", "text": " plan now."},
+        {"type": "done", "line_id": None, "cached": False},
+    ]
+    # The lines in time order, the speaker from the lines, the 3 lines before as context
+    assert fake_turn == [("Line 4. Line 5.", "Anna", ["Line 1.", "Line 2.", "Line 3."])]
+    assert conn.execute("SELECT count(*) AS n FROM explanations").fetchone()["n"] == 0
+
+
+def test_explain_turn_with_text_and_speaker(client, fake_turn):
+    body = {"text": "We should plan now.", "speaker": "Ben"}
+    response = client.post("/explain/turn/stream", json=body)
+
+    assert response.status_code == 200
+    assert fake_turn == [("We should plan now.", "Ben", [])]
+
+
+def test_explain_turn_missing_line(client, fake_turn):
+    response = client.post("/explain/turn/stream", json={"line_ids": [999]})
+    assert response.status_code == 404
+
+
+def test_explain_turn_lines_from_two_sessions(client, conn, fake_turn):
+    first = db.add_line(conn, db.create_session(conn), 0, 1, "Hi.")
+    second = db.add_line(conn, db.create_session(conn), 0, 1, "Bye.")
+
+    response = client.post("/explain/turn/stream", json={"line_ids": [first, second]})
+
+    assert response.status_code == 400
+    assert fake_turn == []
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"line_ids": []}, {"text": "  "}, {"line_ids": [1], "text": "Hi."}]
+)
+def test_explain_turn_needs_lines_or_text(client, body):
+    response = client.post("/explain/turn/stream", json=body)
+    assert response.status_code == 422
+
+
+def test_explain_turn_error_on_the_way(client, monkeypatch):
+    def broken(text, speaker, context_lines, client=None):
+        yield "In short:"
+        raise llm.LLMError("Claude is busy right now.")
+
+    monkeypatch.setattr(llm, "explain_turn_stream", broken)
+
+    response = client.post("/explain/turn/stream", json={"text": "Hi there."})
+
+    assert read_ndjson(response)[-1] == {
+        "type": "error",
+        "message": "Claude is busy right now.",
+    }
+
+
 # ---------- GET /sessions and GET /sessions/{id} ----------
 
 

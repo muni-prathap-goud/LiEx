@@ -18,6 +18,7 @@ from app.prompts import (
     build_chunk_prompt,
     build_combine_prompt,
     build_explain_prompt,
+    build_explain_turn_prompt,
     build_summary_prompt,
     build_words_check_prompt,
     build_words_prompt,
@@ -171,6 +172,19 @@ def explain_stream(
     if uses_claude():
         return _claude_stream(build_explain_prompt(text, context_lines))
     return generate_stream(build_explain_prompt(text, context_lines), client)
+
+
+def explain_turn_stream(
+    text: str,
+    speaker: str | None,
+    context_lines: list[str],
+    client: httpx.Client | None = None,
+) -> Iterator[str]:
+    """Explain everything one person said in a row, in pieces as they are written."""
+    prompt = build_explain_turn_prompt(text, speaker, context_lines)
+    if uses_claude():
+        return _claude_stream(prompt)
+    return generate_stream(prompt, client)
 
 
 def _claude_stream(prompt: str) -> Iterator[str]:

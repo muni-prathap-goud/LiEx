@@ -15,6 +15,7 @@ from app.config import settings
 from app.prompts import (
     build_combine_prompt,
     build_explain_prompt,
+    build_explain_turn_prompt,
     build_summary_prompt,
     build_words_prompt,
 )
@@ -39,6 +40,26 @@ def test_prompt_has_sentence_and_context():
 
 def test_prompt_without_context():
     prompt = build_explain_prompt("Hello.", [])
+    assert '"(none)"' in prompt
+
+
+def test_turn_prompt_has_speaker_text_and_context():
+    prompt = build_explain_turn_prompt(
+        "We should plan for Europe. It is not a small thing.", "Anna", ["Price is 12."]
+    )
+    assert (
+        'What Anna said: "We should plan for Europe. It is not a small thing."'
+        in prompt
+    )
+    assert "the last 1 lines just before it" in prompt
+    assert '"Price is 12."' in prompt
+    assert "In short:" in prompt and "Main point:" in prompt
+    assert "Tricky phrases:" in prompt
+
+
+def test_turn_prompt_without_speaker_or_context():
+    prompt = build_explain_turn_prompt("Hello there.", None, [])
+    assert 'What the speaker said: "Hello there."' in prompt
     assert '"(none)"' in prompt
 
 
@@ -155,6 +176,27 @@ def test_explain_stream_gives_pieces():
     assert pieces == ["**Meaning:**", " Talk later."]
     assert sent["stream"] is True
     assert "Let's circle back." in sent["prompt"]
+
+
+def test_explain_turn_stream_sends_turn_prompt():
+    sent = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.update(json.loads(request.content))
+        body = ndjson(
+            {"response": "In short: plan now.", "done": False},
+            {"response": "", "done": True},
+        )
+        return httpx.Response(200, content=body)
+
+    pieces = list(
+        llm.explain_turn_stream(
+            "We should plan now.", "Anna", [], client=fake_client(handler)
+        )
+    )
+
+    assert pieces == ["In short: plan now."]
+    assert 'What Anna said: "We should plan now."' in sent["prompt"]
 
 
 def test_explain_stream_ollama_not_running():

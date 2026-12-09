@@ -173,6 +173,7 @@ CREATE TABLE words (
 | `GET` | `/sessions/{id}` | Session with lines, summary, words, and `summary_status` (`none`, `working`, `done`, `failed`) + `summary_error` |
 | `POST` | `/explain` | Body `{line_id}` or `{text}` → simple explanation (saved if `line_id`, returned from cache if already exists) |
 | `POST` | `/explain/stream` | Same body as `/explain`. The answer comes in pieces while Ollama writes it (NDJSON: `{"type":"text","text":"…"}` many times, then `{"type":"done","line_id":…,"cached":…}`, or `{"type":"error","message":"…"}`). First words in under 1 s. Only full answers are saved. |
+| `POST` | `/explain/turn/stream` | Body `{line_ids: [..]}` (saved lines of one turn) or `{text, speaker}` (the phone's live words). Explains everything one person said in a row: `In short`, `Main point`, `Tricky phrases`. Same NDJSON as `/explain/stream`. Lines must be from one session; the speaker comes from the lines if not sent. Not saved. |
 | `POST` | `/explain_more` | Body `{line_id}`. Re-runs explain with 15 lines of context instead of 3. Overwrites the cached explanation. |
 | `POST` | `/explain_more/stream` | Same as `/explain_more`, but the answer comes in pieces (same NDJSON as `/explain/stream`). The old answer is replaced only when the new one is complete. |
 | `GET` | `/sessions/{id}/export` | The session as a plain `.txt` (summary, words, starred lines, all lines with time and speaker). For the Share button. |
@@ -280,7 +281,7 @@ The full prompt text is in `prompts.py`. Main ideas:
   - macOS voices: 12/12 turns right with 3 voices.
   - Real meeting video on the Mac speakers, phone across the room (very quiet sound): wespeaker + 0.5 gave 11 speakers and split the host into 9. titanet + 0.4 gave 7 speakers, the host 30/32 lines in one voice, other people kept apart. On this far, quiet sound one person's lines score only ~0.5 with each other, so the threshold must stay low.
   - Tune again with `KEEP_AUDIO=true` and a real recording if rooms differ.
-- Phone: lines of the same speaker in a row are one block (name on the first line, a colored bar on the left). Long-press → "Rename … everywhere".
+- Phone: lines of the same speaker in a row are one turn: the name and time, then the words as one paragraph. Tap a sentence to explain it. Tap the name for a menu: "Explain everything … said", who said this, "Rename … everywhere". Speaker colors go by who spoke first, so the first 8 people never share a color.
 
 ## MCP tools (`mcp_server.py`)
 

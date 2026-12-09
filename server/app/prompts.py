@@ -12,6 +12,23 @@ Sentence: "{text}"
 Context (the last {count} lines just before it): "{context}"
 """
 
+EXPLAIN_TURN_PROMPT = """You help a non-native English speaker understand what one person \
+said in a meeting. Below is everything {speaker} said in one turn, from when they started \
+until the next person spoke. Explain it in simple English. \
+Use short sentences and common words.
+
+Format (use these three labels, in this order):
+In short: two or three sentences about what {speaker} said.
+Main point: one sentence. What {speaker} wants, asks or decided.
+Tricky phrases:
+- <phrase>: <plain meaning>
+One line for each idiom, slang or hard word {speaker} used, at most 5. \
+Write the phrase as it was said. If there are none, write "None."
+
+What {speaker} said: "{text}"
+Context (the last {count} lines just before it): "{context}"
+"""
+
 
 # ---------- Summary ----------
 # A meeting that fits in one chunk: one call (SUMMARY_PROMPT). Ollama reads the real lines.
@@ -207,4 +224,17 @@ def build_explain_prompt(text: str, context_lines: list[str]) -> str:
     context = " ".join(line.strip() for line in context_lines) or "(none)"
     return EXPLAIN_PROMPT.format(
         text=text.strip(), count=len(context_lines), context=context
+    )
+
+
+def build_explain_turn_prompt(
+    text: str, speaker: str | None, context_lines: list[str]
+) -> str:
+    """Fill the turn prompt: everything one person said in a row, and the lines before it."""
+    context = " ".join(line.strip() for line in context_lines) or "(none)"
+    return EXPLAIN_TURN_PROMPT.format(
+        text=text.strip(),
+        speaker=(speaker or "").strip() or "the speaker",
+        count=len(context_lines),
+        context=context,
     )
