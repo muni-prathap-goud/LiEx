@@ -134,7 +134,8 @@ LAUNCH=0; SOUND=4.5; STOPPED=""; DONE=""
 SOUND="${DEMO_AUDIO_DELAY:-$SOUND}"
 # Part 1: from the app on screen to a few seconds after Stop.
 # Part 2: the finished summary (the wait for Claude is cut out).
-A0=$(awk -v l="$LAUNCH" 'BEGIN { printf "%.2f", l + 2.4 }')
+# Start 2 s before the sound (the Listen screen), but not before the app is on screen.
+A0=$(awk -v l="$LAUNCH" -v s="$SOUND" 'BEGIN { a = s - 2; if (a < l + 0.8) a = l + 0.8; if (a > s) a = s; printf "%.2f", a }')
 if [ -n "$STOPPED" ] && [ -n "$DONE" ]; then
     A1=$(awk -v s="$STOPPED" 'BEGIN { printf "%.2f", s + 5 }')
     B0=$(awk -v d="$DONE" 'BEGIN { printf "%.2f", d + 3.5 }')
@@ -147,6 +148,7 @@ else
     AUDIO_END=""
 fi
 DELAY_MS=$(awk -v s="$SOUND" 'BEGIN { printf "%d", s * 1000 }')
+echo "Times: $(tr '\n' ' ' <"$WORK/times")"
 echo "Sound starts at $SOUND s; the video starts at $A0 s"
 ffmpeg -y -loglevel error -i "$WORK/raw.mov" -i "$WORK/demo.wav" -filter_complex "$VIDEO;
     [1:a]adelay=${DELAY_MS}:all=1,atrim=start=$A0$AUDIO_END,asetpts=N/SR/TB,apad[a]" \
