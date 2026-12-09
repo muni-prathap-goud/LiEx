@@ -138,9 +138,11 @@ SOUND="${DEMO_AUDIO_DELAY:-$SOUND}"
 A0=$(awk -v l="$LAUNCH" -v s="$SOUND" 'BEGIN { a = s - 2; if (a < l + 0.8) a = l + 0.8; if (a > s) a = s; printf "%.2f", a }')
 if [ -n "$STOPPED" ] && [ -n "$DONE" ]; then
     A1=$(awk -v s="$STOPPED" 'BEGIN { printf "%.2f", s + 5 }')
-    B0=$(awk -v d="$DONE" 'BEGIN { printf "%.2f", d + 3.5 }')
+    # The screen does not change while it waits, so the Simulator records no frames then.
+    # The first frame after DONE is the finished summary (the app checks every 3 s).
+    B0="$DONE"
     VIDEO="[0:v]trim=start=$A0:end=$A1,setpts=PTS-STARTPTS[v1];
-           [0:v]trim=start=$B0,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=4[v2];
+           [0:v]trim=start=$B0,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=8[v2];
            [v1][v2]concat=n=2:v=1:a=0,scale=590:-2[v]"
     AUDIO_END=":end=$A1"
 else
