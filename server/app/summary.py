@@ -21,9 +21,9 @@ def _line_for_summary(row: dict) -> str:
 
 
 def create_summary(conn: psycopg.Connection, session_id: int) -> str:
-    """Make the summary of one session with Ollama, save it, and return it.
+    """Make the summary of one session with the language model, save it, and return it.
 
-    Raises llm.LLMError if Ollama fails. Then nothing is saved.
+    Raises llm.LLMError if the language model fails. Then nothing is saved.
     """
     rows = db.get_lines(conn, session_id)
     if not rows:
@@ -39,7 +39,7 @@ def create_summary(conn: psycopg.Connection, session_id: int) -> str:
 def create_words(conn: psycopg.Connection, session_id: int) -> list[dict]:
     """Find words and phrases to learn, save them, and return them.
 
-    Old words of this session are replaced. Raises llm.LLMError if Ollama fails.
+    Old words of this session are replaced. Raises llm.LLMError if the language model fails.
     """
     rows = db.get_lines(conn, session_id)
     # Only the text, no speaker names: names are not words to learn.

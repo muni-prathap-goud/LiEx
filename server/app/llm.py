@@ -1,4 +1,8 @@
-"""Talk to Ollama, which runs on this Mac. No cloud AI.
+"""The language model jobs: explain, summary, words.
+
+LLM_PROVIDER in .env picks who does them:
+- claude: Claude in the cloud (app/claude.py). Haiku explains, Opus writes the summary and words.
+- ollama: Ollama on this Mac (the code in this file). Nothing leaves the Mac.
 
 We never print the sentence or the answer, to keep meetings private.
 """
@@ -8,6 +12,7 @@ from collections.abc import Iterator
 
 import httpx
 
+from app import claude
 from app.config import settings
 from app.prompts import (
     build_chunk_prompt,
@@ -46,7 +51,28 @@ SUMMARY_TEMPERATURE = 0.0
 
 
 class LLMError(RuntimeError):
-    """Ollama is off, the model is missing, or the answer was bad."""
+    """Ollama or Claude could not answer, or the answer was bad."""
+
+
+def uses_claude() -> bool:
+    return settings.llm_provider == "claude"
+
+
+def engine_name() -> str:
+    """Which language model does the jobs. Shown by /health."""
+    if uses_claude():
+        return (
+            f"Claude ({settings.claude_explain_model}, {settings.claude_summary_model})"
+        )
+    return f"Ollama ({settings.ollama_model})"
+
+
+def _from_claude(job, *args):
+    """Run one Claude job. Its errors become LLMError, like Ollama's."""
+    try:
+        return job(*args)
+    except claude.ClaudeError as error:
+        raise LLMError(str(error)) from error
 
 
 def _make_client() -> httpx.Client:
@@ -101,6 +127,8 @@ def explain(
     text: str, context_lines: list[str], client: httpx.Client | None = None
 ) -> str:
     """Explain one sentence in simple English."""
+    if uses_claude():
+        return _from_claude(claude.explain, build_explain_prompt(text, context_lines))
     return generate(build_explain_prompt(text, context_lines), client)
 
 
@@ -140,7 +168,16 @@ def explain_stream(
     text: str, context_lines: list[str], client: httpx.Client | None = None
 ) -> Iterator[str]:
     """Explain one sentence in simple English, in pieces as they are written."""
+    if uses_claude():
+        return _claude_stream(build_explain_prompt(text, context_lines))
     return generate_stream(build_explain_prompt(text, context_lines), client)
+
+
+def _claude_stream(prompt: str) -> Iterator[str]:
+    try:
+        yield from claude.explain_stream(prompt)
+    except claude.ClaudeError as error:
+        raise LLMError(str(error)) from error
 
 
 def split_into_chunks(lines: list[str], max_words: int) -> list[str]:
@@ -172,7 +209,13 @@ def summarize(
     Ollama reads the real lines, so no detail is lost.
     Else, step 1: summarize each chunk. Step 2: combine the small summaries.
     Small steps work better for an 8B model than one very long prompt.
+
+    Claude reads the whole meeting in one call: it can read very long text
+    (about 1 million tokens, many hours of meeting), so no chunks are needed.
     """
+    if uses_claude():
+        prompt = build_summary_prompt("\n".join(lines), starred_lines)
+        return drop_extra_none(_from_claude(claude.summarize, prompt))
     client = client or _make_client()
     chunks = split_into_chunks(lines, settings.summary_chunk_words)
     if len(chunks) == 1:
@@ -341,13 +384,21 @@ def extract_words(lines: list[str], client: httpx.Client | None = None) -> list[
 
     Long meetings are done in chunks, like the summary. Then checks in code
     (really said, not a name) and one yes/no check by the model.
+
+    Claude reads the whole meeting in one call and must answer in the right
+    JSON shape. The yes/no check is skipped: it was for a small model.
     """
-    client = client or _make_client()
+    if uses_claude():
+        groups = [_claude_words("\n".join(lines))] if lines else []
+    else:
+        client = client or _make_client()
+        chunks = split_into_chunks(lines, settings.summary_chunk_words)
+        groups = (_words_for_chunk(chunk, client) for chunk in chunks)
     said = [[w for w in map(_clean, line.split()) if w] for line in lines]
     found: list[dict] = []
     seen: set[str] = set()
-    for chunk in split_into_chunks(lines, settings.summary_chunk_words):
-        for word in _words_for_chunk(chunk, client):
+    for group in groups:
+        for word in group:
             key = word["phrase"].lower()
             too_long = len(word["phrase"].split()) > MAX_PHRASE_WORDS
             if (
@@ -359,7 +410,18 @@ def extract_words(lines: list[str], client: httpx.Client | None = None) -> list[
                 continue
             seen.add(key)
             found.append(word)
-    return _check_words(found, client)[: settings.words_max]
+    if not uses_claude():
+        found = _check_words(found, client)
+    return found[: settings.words_max]
+
+
+def _claude_words(text: str) -> list[dict]:
+    prompt = build_words_prompt(text, settings.words_max)
+    answer = _from_claude(claude.extract_words, prompt)
+    try:
+        return parse_words(answer)
+    except ValueError as error:
+        raise LLMError("Claude gave a word list that is not valid JSON.") from error
 
 
 def warm_up(client: httpx.Client | None = None) -> None:
@@ -368,13 +430,24 @@ def warm_up(client: httpx.Client | None = None) -> None:
     A request with no prompt only loads the model. It does not write anything.
     It also restarts Ollama's keep-alive timer (OLLAMA_KEEP_ALIVE).
     Errors are ignored: this is only to save time.
+    Claude needs no warm-up, so nothing is sent then.
     """
+    if uses_claude():
+        return
     client = client or _make_client()
     body = {"model": settings.ollama_model, "keep_alive": settings.ollama_keep_alive}
     try:
         client.post("/api/generate", json=body)
     except httpx.HTTPError:
         pass
+
+
+def check_llm() -> None:
+    """Raise LLMError if the language model is not ready (for /health)."""
+    if uses_claude():
+        _from_claude(claude.check)
+    else:
+        check_ollama()
 
 
 def check_ollama(client: httpx.Client | None = None) -> None:

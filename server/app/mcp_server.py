@@ -4,7 +4,7 @@ It runs inside the main server at /mcp (streamable HTTP). Use only local apps
 (MCP Inspector, LM Studio), so meeting text never leaves this Mac.
 
 All tools are read-only, except summarize_session, which saves the summary.
-Tools run in a thread, because Ollama and Postgres calls can take a while,
+Tools run in a thread, because language model and Postgres calls can take a while,
 and live listening must not stop while a tool works.
 We never print lines, words or answers.
 """

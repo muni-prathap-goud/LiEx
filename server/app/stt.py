@@ -270,7 +270,7 @@ def fix_words(text: str, fixes: list[tuple[str, str]] | None = None) -> str:
     if fixes is None:
         fixes = parse_word_fixes(settings.word_fixes)
     for wrong, right in fixes:
-        text = _fix_pattern(wrong).sub(lambda _: right, text)
+        text = _fix_pattern(wrong).sub(lambda _, right=right: right, text)
     return text
 
 

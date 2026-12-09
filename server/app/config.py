@@ -4,7 +4,7 @@ If a value is missing in .env, the default below is used.
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -55,6 +55,11 @@ class Settings:
     whisper_words: str
     word_fixes: str
     whisper_offline: bool
+    llm_provider: str
+    anthropic_api_key: str = field(repr=False)  # secret: never printed
+    claude_explain_model: str
+    claude_summary_model: str
+    claude_timeout_sec: float
     ollama_url: str
     ollama_model: str
     ollama_timeout_sec: float
@@ -103,6 +108,11 @@ def load_settings() -> Settings:
         whisper_words=_get_str("WHISPER_WORDS", ""),
         word_fixes=_get_str("WORD_FIXES", ""),
         whisper_offline=_get_bool("WHISPER_OFFLINE", True),
+        llm_provider=_get_str("LLM_PROVIDER", "ollama").strip().lower(),
+        anthropic_api_key=_get_str("ANTHROPIC_API_KEY", "").strip(),
+        claude_explain_model=_get_str("CLAUDE_EXPLAIN_MODEL", "claude-haiku-5-5"),
+        claude_summary_model=_get_str("CLAUDE_SUMMARY_MODEL", "claude-opus-5-5"),
+        claude_timeout_sec=_get_float("CLAUDE_TIMEOUT_SEC", 120.0),
         ollama_url=_get_str("OLLAMA_URL", "http://127.0.0.1:11434"),
         ollama_model=_get_str("OLLAMA_MODEL", "llama3.1:8b"),
         ollama_timeout_sec=_get_float("OLLAMA_TIMEOUT_SEC", 120.0),
@@ -135,6 +145,8 @@ def load_settings() -> Settings:
         audio_keep_days=_get_int("AUDIO_KEEP_DAYS", 0),
         debug_log_text=_get_bool("DEBUG_LOG_TEXT", False),
     )
+    if settings.llm_provider not in ("ollama", "claude"):
+        raise ValueError("LLM_PROVIDER must be ollama or claude.")
     if settings.speaker_engine not in ("nemotron", "embeddings"):
         raise ValueError("SPEAKER_ENGINE must be nemotron or embeddings.")
     if settings.stt_engine not in ("parakeet", "whisper"):

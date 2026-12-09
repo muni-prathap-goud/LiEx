@@ -45,7 +45,12 @@ struct SettingsView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
-                        PartRow(name: "Explain (Ollama)", value: health.ollama)
+                        PartRow(name: "Explain, summary, words", value: health.llm)
+                        if let engine = health.llmEngine {
+                            Text(engine)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         PartRow(name: "Database (Postgres)", value: health.database)
                     }
                     if let errorText {

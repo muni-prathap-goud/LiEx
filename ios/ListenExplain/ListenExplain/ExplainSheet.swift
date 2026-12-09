@@ -57,7 +57,7 @@ struct ExplainSheet: View {
                     }
 
                     if !answer.isEmpty {
-                        // Ollama writes Markdown. **Meaning:** shows as bold.
+                        // The language model writes Markdown. **Meaning:** shows as bold.
                         Text(markdown(answer))
                             .textSelection(.enabled)
                     }

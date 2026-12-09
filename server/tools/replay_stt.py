@@ -102,7 +102,9 @@ def main() -> None:
         print(f"\nsession {session_id} ({audio.size / stt.SAMPLE_RATE / 60:.1f} min)")
         width = max(len(label) for label, _ in results)
         print(f"  {'':<14}" + "".join(f"{label:>{width + 2}}" for label, _ in results))
-        print(f"  {'lines':<14}" + "".join(f"{len(r):>{width + 2}}" for _, r in results))
+        print(
+            f"  {'lines':<14}" + "".join(f"{len(r):>{width + 2}}" for _, r in results)
+        )
         for word in words:
             counts = [count(word, lines) for _, lines in results]
             if any(counts):

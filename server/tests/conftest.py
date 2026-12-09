@@ -5,7 +5,7 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 
-from app import db, speakers
+from app import claude, db, speakers
 from app.config import settings
 
 
@@ -25,6 +25,23 @@ def test_audio_dir(tmp_path):
     object.__setattr__(settings, "audio_keep_days", real[2])
     speakers._trackers.clear()
     speakers._diarizers.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_real_claude():
+    """Tests use Ollama (or a fake) even if .env says LLM_PROVIDER=claude.
+
+    Claude costs money, so no test may call it by mistake. A test that wants
+    Claude sets the provider itself and gives a fake client (see test_claude.py).
+    """
+    real = settings.llm_provider, settings.anthropic_api_key
+    object.__setattr__(settings, "llm_provider", "ollama")
+    object.__setattr__(settings, "anthropic_api_key", "")
+    claude._client.cache_clear()
+    yield
+    object.__setattr__(settings, "llm_provider", real[0])
+    object.__setattr__(settings, "anthropic_api_key", real[1])
+    claude._client.cache_clear()
 
 
 @pytest.fixture

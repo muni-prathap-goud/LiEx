@@ -422,12 +422,12 @@ def _ndjson(data: dict) -> str:
 
 @router.post("/explain/stream")
 def explain_stream(body: ExplainIn, conn: Conn, url: DbUrl) -> StreamingResponse:
-    """Same as /explain, but the answer comes in pieces while Ollama writes it.
+    """Same as /explain, but the answer comes in pieces while the model writes it.
 
     The reply has one JSON object per line ("NDJSON"):
       {"type": "text", "text": "a piece"}          (many of these)
       {"type": "done", "line_id": 5, "cached": false}
-      {"type": "error", "message": "..."}          (if Ollama fails on the way)
+      {"type": "error", "message": "..."}          (if the model fails on the way)
     """
     line_id = body.line_id
     if line_id is None:
@@ -450,7 +450,7 @@ def explain_stream(body: ExplainIn, conn: Conn, url: DbUrl) -> StreamingResponse
 def _stream_new_answer(
     text: str, context: list[str], line_id: int | None, url: str
 ) -> StreamingResponse:
-    """Ask Ollama and send the answer in pieces. Save it only if it is complete."""
+    """Ask the language model and send the answer in pieces. Save it only if it is complete."""
 
     def pieces() -> Iterator[str]:
         answer = ""
@@ -515,9 +515,9 @@ def _check_stt() -> str:
     return "ok"
 
 
-def _check_ollama() -> str:
+def _check_llm() -> str:
     try:
-        llm.check_ollama()
+        llm.check_llm()
         return "ok"
     except llm.LLMError as error:
         return str(error)
@@ -534,10 +534,10 @@ def _check_database(url: str) -> str:
 
 @router.get("/health")
 def health(response: Response, url: DbUrl) -> dict[str, str]:
-    """Check that speech-to-text, Ollama and Postgres are ready."""
+    """Check that speech-to-text, the language model and Postgres are ready."""
     checks = {
         "stt": _check_stt(),
-        "ollama": _check_ollama(),
+        "llm": _check_llm(),
         "database": _check_database(url),
     }
     all_ok = all(value == "ok" for value in checks.values())
@@ -547,6 +547,8 @@ def health(response: Response, url: DbUrl) -> dict[str, str]:
         "status": "ok" if all_ok else "error",
         **checks,
         "stt_engine": stt.engine_name(),  # which speech model; not a check
+        "llm_engine": llm.engine_name(),  # Claude or Ollama; not a check
+        "ollama": checks["llm"],  # same as "llm", for older app versions
     }
 
 
@@ -757,7 +759,10 @@ async def _keep_model_warm(first_line: asyncio.Event | None = None) -> None:
 
     The first load waits for the first line (or WARM_UP_WAIT_SEC). After Stop,
     the pings end. Ollama then unloads the model after OLLAMA_KEEP_ALIVE.
+    Claude needs no warm-up, so this does nothing then.
     """
+    if llm.uses_claude():
+        return
     if first_line is not None:
         try:
             await asyncio.wait_for(first_line.wait(), WARM_UP_WAIT_SEC)

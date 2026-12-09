@@ -146,7 +146,7 @@ def build_combine_prompt(chunk_summaries: list[str], starred_lines: list[str]) -
 
 
 # ---------- Words ----------
-# Ollama runs in JSON mode for this prompt, so the answer is always JSON.
+# The model must answer this prompt in JSON (Ollama: JSON mode; Claude: a fixed JSON shape).
 
 WORDS_PROMPT = """You help a non-native English speaker learn English from a meeting.
 Find idioms, slang, phrasal verbs and less common words in the text below.

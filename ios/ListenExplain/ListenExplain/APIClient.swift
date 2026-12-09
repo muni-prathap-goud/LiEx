@@ -7,14 +7,18 @@ struct Health: Decodable {
     let stt: String
     /// Which speech model the Mac uses, like "parakeet (mlx-community/...)".
     let sttEngine: String?
-    let ollama: String
+    /// The language model check (Claude or Ollama). An older server calls it "ollama".
+    let llm: String
+    /// Which language model the Mac uses, like "Claude (claude-haiku-5-5, ...)".
+    let llmEngine: String?
     let database: String
 
     var isOK: Bool { status == "ok" }
 
     enum CodingKeys: String, CodingKey {
-        case status, stt, whisper, ollama, database
+        case status, stt, whisper, llm, ollama, database
         case sttEngine = "stt_engine"
+        case llmEngine = "llm_engine"
     }
 
     init(from decoder: Decoder) throws {
@@ -24,7 +28,10 @@ struct Health: Decodable {
         stt = try c.decodeIfPresent(String.self, forKey: .stt)
             ?? c.decode(String.self, forKey: .whisper)
         sttEngine = try c.decodeIfPresent(String.self, forKey: .sttEngine)
-        ollama = try c.decode(String.self, forKey: .ollama)
+        // An older server sends only "ollama". Accept both.
+        llm = try c.decodeIfPresent(String.self, forKey: .llm)
+            ?? c.decode(String.self, forKey: .ollama)
+        llmEngine = try c.decodeIfPresent(String.self, forKey: .llmEngine)
         database = try c.decode(String.self, forKey: .database)
     }
 }
@@ -61,7 +68,7 @@ struct APIClient {
         baseURL = url
     }
 
-    /// Check that Whisper, Ollama and the database are ready.
+    /// Check that speech to text, the language model and the database are ready.
     func health() async throws -> Health {
         // The server sends the same shape when something is wrong (status 503),
         // so we read the body in both cases.

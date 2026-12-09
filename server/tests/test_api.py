@@ -5,6 +5,7 @@ Whisper is real (on the short test recording).
 """
 
 import json
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import api, db, llm, speakers, stt
+from app import api, claude, db, llm, speakers, stt
 from app.config import settings
 from app.main import app
 
@@ -158,8 +159,29 @@ def test_health_all_ok(client, monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["stt_engine"] == stt.engine_name()
-    del body["stt_engine"]
-    assert body == {"status": "ok", "stt": "ok", "ollama": "ok", "database": "ok"}
+    assert body["llm_engine"] == llm.engine_name()
+    del body["stt_engine"], body["llm_engine"]
+    assert body == {
+        "status": "ok",
+        "stt": "ok",
+        "llm": "ok",
+        "database": "ok",
+        "ollama": "ok",  # for older app versions
+    }
+
+
+def test_health_checks_claude_when_picked(client, monkeypatch):
+    monkeypatch.setattr(llm, "settings", replace(llm.settings, llm_provider="claude"))
+
+    def bad_key():
+        raise claude.ClaudeError("Claude did not accept the API key.")
+
+    monkeypatch.setattr(claude, "check", bad_key)
+    response = client.get("/health")
+
+    assert response.status_code == 503
+    assert response.json()["llm"] == "Claude did not accept the API key."
+    assert response.json()["llm_engine"].startswith("Claude (")
 
 
 def test_health_shows_ollama_problem(client, monkeypatch):
@@ -171,7 +193,7 @@ def test_health_shows_ollama_problem(client, monkeypatch):
 
     assert response.status_code == 503
     assert response.json()["status"] == "error"
-    assert response.json()["ollama"] == "Ollama is not running."
+    assert response.json()["llm"] == "Ollama is not running."
 
 
 # ---------- Browser test page ----------

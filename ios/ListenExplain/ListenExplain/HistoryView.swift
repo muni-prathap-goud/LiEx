@@ -336,7 +336,7 @@ struct WordRow: View {
     }
 }
 
-/// Show Markdown from Ollama: **bold** stays bold, and new lines stay.
+/// Show Markdown from the language model: **bold** stays bold, and new lines stay.
 func markdown(_ text: String) -> AttributedString {
     let options = AttributedString.MarkdownParsingOptions(
         interpretedSyntax: .inlineOnlyPreservingWhitespace

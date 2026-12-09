@@ -1,12 +1,15 @@
 # Listen and Explain
 
-A personal tool that listens to a conversation, shows the words live, and explains any line in simple English when I ask. Everything runs on my own Mac Mini. No cloud AI services.
+A personal tool that listens to a conversation, shows the words live, and explains any line in simple English when I ask. It runs on my own Mac Mini. Audio never leaves my devices. The only cloud AI is Claude, for the text jobs (explain, summary, words), and it can be switched off (decision #23).
 
 I am the only user. I am a non-native English speaker. **Main use case: team meetings.** I want to not miss anything, and understand what was said in simple English. Explanations must be short, plain and easy to read.
 
 ## Hard rules
 
-- **Local only.** Speech-to-text and the language model run on the Mac Mini. Never call OpenAI, Anthropic, Google or any other hosted AI API from this project.
+- **Local audio, one cloud AI for text.** Speech-to-text and who-is-speaking run on the Mac Mini. Audio never goes to any cloud service.
+  - The language jobs (explain, summary, words) go to **Claude** (Anthropic API) when `LLM_PROVIDER=claude` (decision #23). Only text is sent: the line with a few lines before it, or the lines of one meeting. `LLM_PROVIDER=ollama` keeps everything on the Mac.
+  - Never call any other hosted AI API (OpenAI, Google, …). Do not send more to Claude than the job needs.
+  - The API key lives only in `server/.env` (and later in the iPhone Keychain). Never in git, never in logs.
   - One exception (decision #17): the Live screen on the iPhone shows text from Apple's speech engine (SpeechAnalyzer, iOS 26+), which always runs **on the phone**. This text is never saved. The saved lines still come from Whisper on the Mac.
 - **No public internet exposure.** The phone reaches the Mac only through Tailscale (Serve, never Funnel). Bind servers to localhost or the Tailscale interface, not 0.0.0.0.
 - **Recordings are private.** Store data only in the local Postgres database on this Mac. Never use a cloud database (no Supabase cloud, no hosted Postgres). Do not log transcript text to the console in production mode.
@@ -36,7 +39,7 @@ Tailscale private network (Serve)
 Mac Mini
    └─ server/ (Python 3.11+, FastAPI)
         ├─ stt.py        faster-whisper  → speech to text
-        ├─ llm.py        Ollama client   → explain, summarize, extract words
+        ├─ llm.py        explain, summarize, extract words → Claude (claude.py) or Ollama
         ├─ db.py         PostgreSQL      → sessions, lines, explanations, words
         ├─ api.py        REST + WebSocket endpoints
         └─ mcp_server.py MCP server exposing the tools below
@@ -50,7 +53,7 @@ Mac Mini
 | Server | Python 3.11+, FastAPI, uvicorn | |
 | Speech to text | **Parakeet TDT 0.6B v2** via `parakeet-mlx` (Apple MLX, on the graphics chip). Fallback: faster-whisper `small.en` on the CPU (`STT_ENGINE=whisper`). | Word-level timestamps from both. Parakeet: beam search (`STT_BEAM`, 4) with the names in `WHISPER_WORDS` boosted (`STT_BOOST`, 3.0). `WHISPER_OFFLINE=true`: only the model files already on the Mac are used (Parakeet lives in the Hugging Face cache), so the server never goes to the internet. |
 | Who is speaking | **Nemotron-3-Diarization** via PyTorch + Transformers (MPS). Fallback: sherpa-onnx voice prints (`SPEAKER_ENGINE=embeddings`). | See "Who is speaking" below. |
-| Language model | Ollama with **`gemma4:12b-it-qat`** (default, 7.4 GB). `llama3.1:8b` (5 GB) is the lighter fallback. | Model name comes from `.env`, not hard-coded. Thinking mode is turned off (`think: false`) for Qwen3/Gemma 4 models. |
+| Language model | **Claude** through the official `anthropic` SDK (`LLM_PROVIDER=claude`): **Haiku 5.5** (`claude-haiku-5-5`) explains, **Opus 5.5** (`claude-opus-5-5`) writes the summary and the words. Local option: Ollama with `gemma4:12b-it-qat` (7.4 GB; `llama3.1:8b` is lighter), `LLM_PROVIDER=ollama`. | Model names come from `.env`, not hard-coded. Claude: no `temperature` (new models refuse it); Explain has thinking off and effort `low`; Opus always thinks a little (effort `medium`) and has server-side fallback on (`fallbacks: "default"`) if it refuses. Ollama: thinking turned off (`think: false`) for Qwen3/Gemma 4. |
 | Database | PostgreSQL 17 (Homebrew), driver `psycopg` 3 | Runs on the Mac, listens on `127.0.0.1` only. Databases: `listen` (real) and `listen_test` (tests). |
 | MCP | Official MCP Python SDK (`mcp`), streamable HTTP transport | |
 | iPhone app | SwiftUI, AVAudioEngine → raw 16 kHz PCM, URLSessionWebSocketTask | iOS 17+ |
@@ -71,7 +74,8 @@ listen-and-explain/
 │  │  ├─ config.py        settings from .env (model names, paths, ports)
 │  │  ├─ stt.py           Parakeet (or Whisper): audio → timed words → sentences
 │  │  ├─ live.py          live audio cutter: buffer, VAD, 10 s max, look-back
-│  │  ├─ llm.py           Ollama client
+│  │  ├─ llm.py           the language jobs; picks Claude or Ollama (LLM_PROVIDER)
+│  │  ├─ claude.py        Claude client (Anthropic SDK): explain, summary, words, health
 │  │  ├─ summary.py       end of session: make and save the summary (background job)
 │  │  ├─ prompts.py       all prompt text in one place
 │  │  ├─ db.py            Postgres schema and queries (the only file with SQL)
@@ -179,7 +183,7 @@ CREATE TABLE words (
 | `POST` | `/sessions/{id}/speakers/rename` | Body `{old: "Speaker 1", new: "John"}`. Renames that speaker on all lines of the session. While listening, new lines of that voice get the name too. |
 | `POST` | `/transcribe` | Upload a `.wav` file → lines (used in Phase 1 and tests) |
 | `WS` | `/listen/{session_id}` | Live audio in, text lines out |
-| `GET` | `/health` | Checks Whisper and Ollama are ready |
+| `GET` | `/health` | Checks speech to text, the language model (`llm`: Claude key works / Ollama model is there) and Postgres. Also names the engines (`stt_engine`, `llm_engine`). Still sends `ollama` (same as `llm`) for older app versions. |
 
 ### WebSocket format (`/listen/{session_id}`)
 
@@ -244,6 +248,7 @@ The full prompt text is in `prompts.py`. Main ideas:
 - First real work meeting: "never invent tasks" made the 8B model write "To do: None." for a meeting with 6 tasks, and it dropped the last third. Fixed with the task definition and "cover the whole meeting".
 - Speaker names tagged by hand go in as `John: text`.
 - Summaries use **temperature 0** (Explain keeps 0.3). Same lines → same summary. In tests it split topics less and kept the right result.
+- **With Claude:** one call on the whole meeting, never chunks (Opus reads about 1 million tokens, many hours of meeting). No temperature (Claude refuses it). The extra "None." clean-up in code stays.
 
 **Extract words**
 
@@ -256,6 +261,7 @@ The full prompt text is in `prompts.py`. Main ideas:
 - The prompt has no example words: the model copied "ballpark" from it (found 2026-11-09).
 - Long meetings use the same ~1500-word chunks as the summary.
 - Speaker names are not sent (names are not words to learn).
+- **With Claude:** one call on the whole meeting, and the answer must follow a fixed JSON shape (structured outputs), so there is no "ask again" step. The code checks stay. The yes/no call is skipped (it was for a small model).
 - On Stop, words are made **first** and the summary **last**. A saved summary means both are done. Making words again replaces the old words of that session.
 
 ## Who is speaking (`speakers.py`)
@@ -415,11 +421,12 @@ All the design calls below were made during planning. Keep them in mind when ext
 | 19 | Language model | Gemma 4 12B (QAT, 4-bit) via Ollama. Fallback `llama3.1:8b`. | Measured on this Mac on 3 saved sessions (2026-11-09): Gemma 4 12B gave the most faithful summaries (all topics, right decisions and to-dos, fewest invented details). Cost: 7.4 GB (llama 5.0), 13 tok/s, first Explain words after 1.0 s (llama 0.6 s). Qwen3.5 9B q4 fits in 4.7 GB but dropped the Decisions/To do blocks on one session every time. Qwen3.5 4B and Gemma 4 E4B missed idioms or broke the format; Qwen3 8B invented details; gpt-oss-20b needs 14 GB. Full table in `reports/`. Close Xcode (3 GB) during meetings. |
 | 21 | Quiet sound | Make quiet sound louder before the speech detector (auto level, max 30x, slow). | First team meeting with the phone on the table: sound came in at 1/60 of the normal level. The speech detector skipped most of it: 10 lines saved, while the speaker model heard 103 s of talk and a whole speaker was missing. Replay with auto level: 39 lines, 36 of them inside real talk. The phone mic mode is the other half of the fix (`.voiceChat` suppresses far voices). |
 | 22 | Names and work words | Keep the Parakeet boost for `WHISPER_WORDS`, and add `WORD_FIXES` (wrong=right) after transcription. Tune the boost on kept recordings with `tools/replay_stt.py`, not by guessing. | A podcast test (2026-12-08, 1.5 m, sessions 65–68) showed the boost writing short letter words from the list ("ISP", "PMM", "MCP", "GTM", "Jira") where nobody said them, and they went into the summary. Long, unusual names in the list came out right; a search of saved meetings found only two names spelled wrong (like "Pria" for "Priya"). The real word list and fix list stay in `.env`, never in git. |
+| 23 | Language model in the cloud | Claude for explain, summary and words: Haiku 5.5 explains (streamed, thinking off), Opus 5.5 writes the summary and the words (one call on the whole meeting, JSON shape for words, server-side fallback on). `LLM_PROVIDER=ollama` keeps the old local path. Speech to text and speakers stay on the Mac; only text goes to Claude, never audio. No warm-up pings with Claude. Token counts (never text) go to the log. | Decided 2026-12-08. Gemma on the Mac used 7.4 GB and slowed the speech models (slow frames while listening), and Claude writes better summaries and explanations. Cost for one user is small: about 20–40 cents for a 1-hour meeting (Opus reads it twice), well under 1 cent per Explain. Later (step 4) the phone will call Claude for Explain when the Mac is off. This changes the old "no cloud AI" rule on purpose. |
 | 20 | Speaker engine | Nemotron-3-Diarization (PyTorch + Transformers on MPS) by default; sherpa-onnx voice prints stay as `SPEAKER_ENGINE=embeddings`. | Tested 2026-11-09 in a separate folder first: 12/12 turns right clean and noisy, ~50 ms compute per step, under 1 GB with PyTorch. The voice-print engine split one person into many on real far-away audio. PyTorch is a heavy package (1 GB on disk), accepted for this gain. NeMo-Speech.cpp (NVIDIA's C++ runtime, no PyTorch, can also do streaming ASR + speakers + name boosting in one server) is a later experiment. |
 
 ## Non-negotiables (please re-read before every change)
 
-1. No cloud AI. Ever.
+1. No cloud AI, except Claude for text (decision #23). Never send audio to the cloud.
 2. Don't bind servers to `0.0.0.0`.
 3. Don't log transcript text in production.
 4. Ask before adding a new dependency.
