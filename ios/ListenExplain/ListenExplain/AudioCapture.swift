@@ -56,8 +56,11 @@ nonisolated final class AudioCapture: AudioSource, @unchecked Sendable {
     func start() throws {
         let session = AVAudioSession.sharedInstance()
         do {
+            // .measurement: hear the whole room as it is. (.voiceChat is made for calls:
+            // it pushes far voices down as "noise", and in a meeting everyone is far.)
+            // Quiet sound is made louder on the Mac (auto level), so no phone filters are needed.
             try session.setCategory(
-                .playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .defaultToSpeaker]
+                .playAndRecord, mode: .measurement, options: [.allowBluetoothHFP, .defaultToSpeaker]
             )
             // iOS says no here when a call or another app holds the mic.
             try session.setActive(true)

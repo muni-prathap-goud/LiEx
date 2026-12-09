@@ -321,7 +321,7 @@ Finish each phase, test it, and wait for me before starting the next.
   - **Settings:** server URL, "Keep screen on during listening" toggle.
 - AVAudioEngine capture → convert to 16 kHz mono PCM → WebSocket (same shape as the browser).
 - **Background audio mode on** (`UIBackgroundModes = ["audio"]`).
-- `AVAudioSession` set to `.playAndRecord`, `.voiceChat` mode, `.allowBluetooth` + `.defaultToSpeaker`.
+- `AVAudioSession` set to `.playAndRecord`, `.measurement` mode (hears the whole room; `.voiceChat` pushed far voices down, see decision #21), `.allowBluetooth` + `.defaultToSpeaker`.
 - Mic permission string in `Info.plist`.
 - **WebSocket auto-reconnect** on drop (3 tries, 1 second apart).
 - **Save session state per line** so a crash does not lose data.

@@ -3,11 +3,30 @@ import Foundation
 /// The answer from GET /health. Each part is "ok" or a message that says what is wrong.
 struct Health: Decodable {
     let status: String
-    let whisper: String
+    /// The speech-to-text check. The server calls it "stt" (it was "whisper" before Parakeet).
+    let stt: String
+    /// Which speech model the Mac uses, like "parakeet (mlx-community/...)".
+    let sttEngine: String?
     let ollama: String
     let database: String
 
     var isOK: Bool { status == "ok" }
+
+    enum CodingKeys: String, CodingKey {
+        case status, stt, whisper, ollama, database
+        case sttEngine = "stt_engine"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = try c.decode(String.self, forKey: .status)
+        // An older server sends "whisper". Accept both.
+        stt = try c.decodeIfPresent(String.self, forKey: .stt)
+            ?? c.decode(String.self, forKey: .whisper)
+        sttEngine = try c.decodeIfPresent(String.self, forKey: .sttEngine)
+        ollama = try c.decode(String.self, forKey: .ollama)
+        database = try c.decode(String.self, forKey: .database)
+    }
 }
 
 enum APIError: LocalizedError {

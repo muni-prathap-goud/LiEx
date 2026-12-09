@@ -39,7 +39,12 @@ struct SettingsView: View {
                     .disabled(checking)
 
                     if let health {
-                        PartRow(name: "Speech to text (Whisper)", value: health.whisper)
+                        PartRow(name: "Speech to text", value: health.stt)
+                        if let engine = health.sttEngine {
+                            Text(engine)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         PartRow(name: "Explain (Ollama)", value: health.ollama)
                         PartRow(name: "Database (Postgres)", value: health.database)
                     }
