@@ -38,7 +38,7 @@ Tailscale private network (Serve)
    ▼
 Mac Mini
    └─ server/ (Python 3.11+, FastAPI)
-        ├─ stt.py        faster-whisper  → speech to text
+        ├─ stt.py        Parakeet (or Whisper) → speech to text
         ├─ llm.py        explain, summarize, extract words → Claude (claude.py) or Ollama
         ├─ db.py         PostgreSQL      → sessions, lines, explanations, words
         ├─ api.py        REST + WebSocket endpoints
