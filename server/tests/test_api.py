@@ -722,6 +722,16 @@ def test_words_today_adds_words_saved_later_in_the_day(conn):
     assert {w["phrase"] for w in db.words_for_day(conn, day, 3)} == {"early", "later"}
 
 
+def test_words_today_says_which_meeting(client, conn):
+    session_id = db.create_session(conn, "Weekly team sync")
+    add_word(conn, session_id, "circle back")
+
+    word = client.get("/words/today").json()[0]
+
+    assert word["session_id"] == session_id
+    assert word["session_title"] == "Weekly team sync"
+
+
 def test_words_today_empty_and_bad_count(client):
     assert client.get("/words/today").json() == []
     assert client.get("/words/today", params={"count": 0}).status_code == 422

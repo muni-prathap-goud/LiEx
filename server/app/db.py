@@ -330,9 +330,12 @@ def list_words(
 
 # The same phrase can be saved in two meetings. lower(phrase) makes them one word.
 _TODAY_WORDS = """
-    SELECT DISTINCT ON (lower(phrase)) id, phrase, meaning, example, created_at
-    FROM words WHERE last_shown = %(day)s
-    ORDER BY lower(phrase), id
+    SELECT DISTINCT ON (lower(w.phrase)) w.id, w.phrase, w.meaning, w.example,
+           w.created_at, w.session_id, s.title AS session_title
+    FROM words w
+    LEFT JOIN sessions s ON s.id = w.session_id
+    WHERE w.last_shown = %(day)s
+    ORDER BY lower(w.phrase), w.id
 """
 
 # Words not shown yet come first (oldest saved first), then the ones shown

@@ -324,9 +324,8 @@ def list_words(
     return [WordListItem(**row) for row in db.list_words(conn, since, limit)]
 
 
-class TodayWordOut(WordOut):
-    id: int
-    created_at: datetime
+class TodayWordOut(WordListItem):
+    """A word for today: the same fields as in the list, with the meeting it came from."""
 
 
 @router.get("/words/today")
