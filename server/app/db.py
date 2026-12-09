@@ -133,12 +133,14 @@ def save_summary(conn: psycopg.Connection, session_id: int, summary: str) -> Non
 
 
 def list_sessions(conn: psycopg.Connection, limit: int = 50) -> list[Row]:
-    """Return sessions, newest first, with how many lines and stars each has."""
+    """Return sessions, newest first, with the summary and how many lines, stars and
+    speakers each has."""
     return conn.execute(
         """
-        SELECT s.id, s.title, s.started_at, s.ended_at,
+        SELECT s.id, s.title, s.started_at, s.ended_at, s.summary,
                count(l.id)::int AS line_count,
-               count(l.id) FILTER (WHERE l.starred)::int AS starred_count
+               count(l.id) FILTER (WHERE l.starred)::int AS starred_count,
+               count(DISTINCT l.speaker)::int AS speaker_count
         FROM sessions s
         LEFT JOIN lines l ON l.session_id = s.id
         GROUP BY s.id

@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import api, claude, db, llm, speakers, stt
+from app import api, claude, db, llm, speakers, stt, summary
 from app.config import settings
 from app.main import app
 
@@ -387,6 +387,53 @@ def test_list_sessions_newest_first_with_counts(client, conn):
     assert items[0]["starred_count"] == 1
     assert items[1]["line_count"] == 0
     assert items[0]["ended_at"] is None
+    assert items[0]["gist"] is None  # no summary yet
+    assert items[0]["todo_count"] is None
+
+
+SAVED_SUMMARY = """**Price**
+- Cost is 12.50 for one remote.
+- The selling price is not final.
+
+**Design**
+- Other countries need other plugs.
+
+**Decisions**
+- Talk about the price again on Friday.
+
+**To do**
+- Send the cost numbers to everyone (Speaker 3, before next meeting)
+- Check plug types for Europe (Anna, Friday)
+"""
+
+
+def test_list_sessions_with_summary_gist_todos_and_people(client, conn):
+    session_id = db.create_session(conn, "Remote control")
+    db.add_line(conn, session_id, 0, 1, "Hi.", speaker="Anna")
+    db.add_line(conn, session_id, 1, 2, "Hello.", speaker="Ben")
+    db.add_line(conn, session_id, 2, 3, "Ok.", speaker="Anna")
+    db.save_summary(conn, session_id, SAVED_SUMMARY)
+
+    item = client.get("/sessions").json()[0]
+
+    assert item["gist"] == "Cost is 12.50 for one remote."
+    assert item["todo_count"] == 2
+    assert item["speaker_count"] == 2
+    assert "summary" not in item  # the list stays small
+
+
+@pytest.mark.parametrize(
+    ("text", "gist", "todos"),
+    [
+        (None, None, None),
+        (SAVED_SUMMARY, "Cost is 12.50 for one remote.", 2),
+        ("**Decisions**\n- None.\n\n**To do**\n- None.", None, 0),
+        ("**Update**\n* It works now.\n\n**To do**\n* Call Bo", "It works now.", 1),
+        ("No one spoke in this session.", None, 0),
+    ],
+)
+def test_summary_overview(text, gist, todos):
+    assert summary.overview(text) == (gist, todos)
 
 
 def test_list_sessions_limit(client, conn):

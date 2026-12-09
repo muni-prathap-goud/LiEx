@@ -153,6 +153,9 @@ class SessionListItem(BaseModel):
     ended_at: datetime | None
     line_count: int
     starred_count: int
+    speaker_count: int
+    gist: str | None  # the first point of the summary; None if there is no summary yet
+    todo_count: int | None  # None if there is no summary yet
 
 
 class FullLineOut(BaseModel):
@@ -237,7 +240,12 @@ def list_sessions(
     conn: Conn, limit: Annotated[int, Query(ge=1, le=200)] = 50
 ) -> list[SessionListItem]:
     """List sessions, newest first."""
-    return [SessionListItem(**row) for row in db.list_sessions(conn, limit)]
+    items = []
+    for row in db.list_sessions(conn, limit):
+        text = row.pop("summary")
+        gist, todos = summary.overview(text)
+        items.append(SessionListItem(**row, gist=gist, todo_count=todos))
+    return items
 
 
 @router.get("/sessions/{session_id}")

@@ -14,6 +14,46 @@ from app.config import settings
 
 EMPTY_SUMMARY = "No one spoke in this session."
 
+# The fixed blocks at the end of a summary. Every other **bold** block is a topic.
+END_BLOCKS = {"decisions", "to do", "starred lines"}
+
+
+def _blocks(summary: str) -> list[tuple[str, list[str]]]:
+    """Split a summary into (block name, points). "None." points are dropped.
+
+    "**Price**\n- Cost is 12.50." -> [("Price", ["Cost is 12.50."])]
+    """
+    blocks: list[tuple[str, list[str]]] = []
+    for raw in summary.split("\n"):
+        line = raw.strip()
+        if line.startswith("**") and line.endswith("**") and len(line) > 4:
+            blocks.append((line.strip("*").strip(), []))
+        elif blocks and line.startswith(("-", "*", "•")):
+            point = line.lstrip("-*• ").strip()
+            if point and point.lower() != "none.":
+                blocks[-1][1].append(point)
+    return blocks
+
+
+def overview(summary: str | None) -> tuple[str | None, int | None]:
+    """For the meetings list: the first point of the first topic, and how many to-dos.
+
+    Both are None when there is no summary yet. Read from the saved text: no new AI call.
+    """
+    if not summary:
+        return None, None
+    blocks = _blocks(summary)
+    gist = next(
+        (
+            points[0]
+            for name, points in blocks
+            if name.lower() not in END_BLOCKS and points
+        ),
+        None,
+    )
+    todos = sum(len(points) for name, points in blocks if name.lower() == "to do")
+    return gist, todos
+
 
 def _line_for_summary(row: dict) -> str:
     """Add the speaker name if the user tagged it: "John: We ship on Friday." """
