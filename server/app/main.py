@@ -68,7 +68,7 @@ def warm_up_models() -> None:
 # Build the /mcp endpoint first: this also makes its session manager.
 mcp_app = mcp_server.http_app()
 
-app = FastAPI(title="Listen and Explain", lifespan=lifespan)
+app = FastAPI(title="LiEx — Listen and Explain", lifespan=lifespan)
 app.include_router(api.router)
 # MCP tools for AI apps on this Mac or the tailnet: http://127.0.0.1:8765/mcp
 app.router.routes.extend(mcp_app.routes)
