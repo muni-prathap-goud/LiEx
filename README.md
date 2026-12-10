@@ -1,4 +1,4 @@
-# LiEx — Listen and Explain
+# LiEx: Listen and Explain
 
 *Say it "LEE-ex": **Li**sten + **Ex**plain.*
 

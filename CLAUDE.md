@@ -1,4 +1,4 @@
-# LiEx — Listen and Explain
+# LiEx: Listen and Explain
 
 A personal tool that listens to a conversation, shows the words live, and explains any line in simple English when I ask. It runs on my own Mac Mini. Audio never leaves my devices. The only cloud AI is Claude, for the text jobs (explain, summary, words), and it can be switched off (decision #23).
 
