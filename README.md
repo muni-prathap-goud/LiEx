@@ -1,5 +1,7 @@
 # LiEx — Listen and Explain
 
+*Say it "LEE-ex": **Li**sten + **Ex**plain.*
+
 **A meeting helper I built for myself as a non-native English speaker.** My iPhone listens
 to the room. My Mac Mini turns the speech into text and labels who is speaking. I can tap
 any line to get a simple-English explanation. When the meeting ends I get a summary by
